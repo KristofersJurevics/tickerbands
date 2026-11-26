@@ -12,12 +12,17 @@ import { api } from '@/lib/api'
 import { fmtAge, fmtMoney, fmtNum, fmtPct, plColor } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge, Button, Card, CardTitle, EmptyState, SkeletonCard } from '@/components/ui'
+import { RulesOverviewCard, ScoreboardCard } from '@/components/RulesOverview'
 import {
   useActionMutations, useActions, usePortfolio, usePortfolioIncome,
   usePortfolioRisk, useRefreshPortfolio,
 } from '@/hooks'
 
-export default function Portfolio({ onAnalyze }: { onAnalyze: (s: string) => void }) {
+export default function Portfolio({ onAnalyze, onEditRules, onOpenRules }: {
+  onAnalyze: (s: string) => void
+  onEditRules?: (s: string) => void
+  onOpenRules?: () => void
+}) {
   const { data: p, isLoading, error } = usePortfolio()
   const { data: income } = usePortfolioIncome()   // P2: lazy — table paints first
   const refresh = useRefreshPortfolio()
@@ -193,6 +198,10 @@ export default function Portfolio({ onAnalyze }: { onAnalyze: (s: string) => voi
           <p className="py-4 text-sm text-faint">No positions returned for this account.</p>
         )}
       </Card>
+
+      {/* the user's own rules against every holding, then the scoreboard */}
+      <RulesOverviewCard onAnalyze={onAnalyze} onEditRules={onEditRules} onOpenRules={onOpenRules} />
+      <ScoreboardCard />
 
       <RiskCard />
 

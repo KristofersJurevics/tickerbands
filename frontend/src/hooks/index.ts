@@ -422,3 +422,40 @@ export function useDiscussionStream() {
     }
   }, [qc])
 }
+
+// ─── My rules (docs/RULES_SPEC.md) ─────────────────────────────────────────
+// Save errors are NOT toasted: the Rules page prints them next to the field.
+
+export function useRules() {
+  return useQuery({ queryKey: ['rules'], queryFn: api.rules, staleTime: 30_000 })
+}
+
+export function useRulesOverview(enabled = true) {
+  return useQuery({
+    queryKey: ['rules-overview'], queryFn: api.rulesOverview,
+    staleTime: 60_000, retry: 1, enabled,
+  })
+}
+
+export function useRulesMutations() {
+  const qc = useQueryClient()
+  const onSuccess = (msg: string) => () => {
+    qc.invalidateQueries({ queryKey: ['rules'] })
+    qc.invalidateQueries({ queryKey: ['rules-overview'] })
+    qc.invalidateQueries({ queryKey: ['analysis'] })
+    toast.success(msg)
+  }
+  const limits = useMutation({ mutationFn: api.saveRuleLimits, onSuccess: onSuccess('Limits saved') })
+  const enabled = useMutation({ mutationFn: api.saveRulesEnabled, onSuccess: onSuccess('Checks saved') })
+  const groups = useMutation({ mutationFn: api.saveRuleGroups, onSuccess: onSuccess('Groups saved') })
+  const holding = useMutation({ mutationFn: api.saveRuleHolding, onSuccess: onSuccess('Holding saved') })
+  const removeHolding = useMutation({ mutationFn: api.deleteRuleHolding, onSuccess: onSuccess('Holding removed') })
+  const override = useMutation({ mutationFn: api.addRuleOverride, onSuccess: onSuccess('Override recorded') })
+  const importDoc = useMutation({
+    mutationFn: ({ document, mode, overwriteUnreadable }: {
+      document: unknown; mode: 'replace' | 'merge'; overwriteUnreadable?: boolean
+    }) => api.importRules(document, mode, overwriteUnreadable),
+    onSuccess: onSuccess('Rules imported'),
+  })
+  return { limits, enabled, groups, holding, removeHolding, override, importDoc }
+}

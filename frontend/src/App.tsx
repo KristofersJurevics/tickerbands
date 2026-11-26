@@ -15,6 +15,7 @@ const Discover = lazy(() => import('@/pages/Discover'))
 const Discussions = lazy(() => import('@/pages/Discussions'))
 const Guide = lazy(() => import('@/pages/Guide'))
 const Portfolio = lazy(() => import('@/pages/Portfolio'))
+const Rules = lazy(() => import('@/pages/Rules'))
 const Settings = lazy(() => import('@/pages/Settings'))
 const Watchlist = lazy(() => import('@/pages/Watchlist'))
 
@@ -58,7 +59,10 @@ export default function App() {
   const [symbol, setSymbol] = useState<string | null>(initial.symbol)
 
   // tab switches replace (Back shouldn't walk every tab flip)
+  // "Edit rules for <symbol>" opens the Rules page on that holding
+  const [rulesFocus, setRulesFocus] = useState<string | null>(null)
   const setTab = (t: TabKey) => {
+    setRulesFocus(null)
     setTabState(t)
     window.history.replaceState(null, '', urlFor(t, symbol))
   }
@@ -84,6 +88,12 @@ export default function App() {
   }
   const visibleTabs = TABS.filter((t) =>
     t.key !== 'portfolio' || caps?.account?.available !== false)
+
+  const editRules = (s: string) => {
+    setRulesFocus(s.toUpperCase())
+    setTabState('rules')
+    window.history.replaceState(null, '', urlFor('rules', symbol))
+  }
 
   const analyze = (s: string) => {
     const sym = s.toUpperCase()
@@ -113,8 +123,9 @@ export default function App() {
               transition={{ duration: 0.15 }}
               className="mx-auto h-full w-full max-w-[88rem]">
               <Suspense fallback={<div className="space-y-4"><SkeletonCard lines={2} /><SkeletonCard lines={6} /></div>}>
-                {tab === 'analysis' && <Analysis symbol={symbol} setSymbol={analyze} />}
-                {tab === 'portfolio' && <Portfolio onAnalyze={analyze} />}
+                {tab === 'analysis' && <Analysis symbol={symbol} setSymbol={analyze} onEditRules={editRules} onOpenRules={() => setTab('rules')} />}
+                {tab === 'portfolio' && <Portfolio onAnalyze={analyze} onEditRules={editRules} onOpenRules={() => setTab('rules')} />}
+                {tab === 'rules' && <Rules focusSymbol={rulesFocus} />}
                 {tab === 'discover' && <Discover onAnalyze={analyze} />}
                 {tab === 'watchlist' && <Watchlist onAnalyze={analyze} />}
                 {tab === 'discussions' && <Discussions />}

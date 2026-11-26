@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -737,6 +737,83 @@ def get_portfolio(refresh: bool = Query(False)):
         "age_seconds": wrapped["age_seconds"],
         "history": composer.portfolio_history(),
     }
+
+
+# ─── My rules (docs/RULES_SPEC.md §2) — the user's own rules store ─────────────
+
+def _rules_call(fn, *args, **kwargs):
+    """Run one rules-store write; invalid content → 422, an unreadable file
+    on disk → 409 (it is never overwritten)."""
+    from analysis import rules_store
+    try:
+        return fn(*args, **kwargs)
+    except rules_store.RulesError as e:
+        raise HTTPException(409 if e.kind == "unreadable" else 422, str(e))
+
+
+def _rules_payload() -> dict:
+    from analysis import rules_store
+    st = rules_store.load()
+    return {**st["doc"], "exists": st["exists"], "error": st["error"],
+            "converted_from_v1": st["converted_from_v1"],
+            "defaults": {"limits": rules_store.DEFAULT_LIMITS,
+                         "enabled": rules_store.DEFAULT_ENABLED},
+            "statuses": list(rules_store.STATUSES)}
+
+
+@router.get("/rules")
+def get_rules():
+    return _rules_payload()
+
+
+@router.put("/rules/{section}")
+def put_rules_section(section: str, body: dict = Body(...)):
+    from analysis import rules_store
+    if section not in ("limits", "enabled", "groups"):
+        raise HTTPException(404, f"unknown rules section '{section}'")
+    _rules_call(rules_store.set_section, section, body)
+    return _rules_payload()
+
+
+@router.put("/rules/holdings/{symbol}")
+def put_rules_holding(symbol: str, body: dict = Body(...)):
+    from analysis import rules_store
+    _rules_call(rules_store.put_holding, symbol, body)
+    return _rules_payload()
+
+
+@router.delete("/rules/holdings/{symbol}")
+def delete_rules_holding(symbol: str):
+    from analysis import rules_store
+    if not _rules_call(rules_store.delete_holding, symbol):
+        raise HTTPException(404, f"no rules entry for {symbol.upper()}")
+    return _rules_payload()
+
+
+@router.post("/rules/overrides")
+def post_rules_override(body: dict = Body(...)):
+    from analysis import rules_store
+    _rules_call(rules_store.add_override, body)
+    return _rules_payload()
+
+
+class RulesImportBody(BaseModel):
+    document: dict
+    mode: str = "merge"                  # "replace" | "merge"
+    overwrite_unreadable: bool = False   # replace an unreadable file (kept as a backup)
+
+
+@router.post("/rules/import")
+def post_rules_import(body: RulesImportBody):
+    from analysis import rules_store
+    return _rules_call(rules_store.import_document, body.document, body.mode,
+                       body.overwrite_unreadable)
+
+
+@router.get("/rules/overview")
+def get_rules_overview(refresh: bool = Query(False)):
+    """Portfolio-level view (spec §5) + the quarterly scoreboard (§6)."""
+    return composer.rules_overview(force=refresh)
 
 
 @router.get("/search")

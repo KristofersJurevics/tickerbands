@@ -512,6 +512,53 @@ def _enum_word(v: Any) -> str:
     return re.sub(r"[\s-]+", "_", word)
 
 
+FALSIFIER_STATES = ("not_triggered", "triggered", "unknown")
+_FALSIFIER_ALIASES = {"nottriggered": "not_triggered", "untriggered": "not_triggered",
+                      "not_yet": "not_triggered", "no": "not_triggered",
+                      "false": "not_triggered", "yes": "triggered", "true": "triggered",
+                      "hit": "triggered", "fired": "triggered", "happened": "triggered",
+                      "unclear": "unknown", "n/a": "unknown", "na": "unknown",
+                      "not_known": "unknown"}
+
+
+def _falsifier_watch(raw: Any) -> tuple[list[dict], list[str]]:
+    """`falsifier_watch` (docs/RULES_SPEC.md §7): a list of {id, state, fact,
+    source, date}; a mapping id → {…} or id → state is accepted too. State
+    normalized like the other enums (case, spaces, hyphens); an entry
+    without an id, or with a state the app cannot read, is not kept and is
+    reported (→ research_meta.unreadable.falsifier_watch)."""
+    if isinstance(raw, dict):
+        raw = [({"id": k, **v} if isinstance(v, dict) else {"id": k, "state": v})
+               for k, v in raw.items()]
+    if not isinstance(raw, (list, tuple)):
+        return [], [f"not a list: '{str(raw)[:40]}'"]
+    out, bad = [], []
+    for n, e in enumerate(raw, start=1):
+        if not isinstance(e, dict):
+            bad.append(f"entry {n} is not an id/state entry: '{_item_text(e)[:40]}'")
+            continue
+        fid = _item_text(e.get("id") or "")
+        st_raw = e.get("state")
+        st = ("triggered" if st_raw is True else "not_triggered" if st_raw is False
+              else _enum_word(st_raw) if st_raw not in (None, "") else "")
+        st = _FALSIFIER_ALIASES.get(st, st)
+        if not fid or _is_placeholder(fid):
+            bad.append(f"entry {n} has no id")
+            continue
+        if st not in FALSIFIER_STATES:
+            bad.append(f"{fid}: state '{str(st_raw)[:30]}'")
+            continue
+        d_raw = e.get("date")
+        d = parse_date(d_raw) if d_raw not in (None, "") else None
+        src = e.get("source")
+        out.append({"id": fid, "state": st,
+                    "fact": _item_text(e.get("fact")) if e.get("fact") not in (None, "") else None,
+                    "source": (_item_text(src) if src not in (None, "")
+                               and not _is_placeholder(src) else None),
+                    "date": d.isoformat() if d else (_item_text(d_raw) if d_raw else None)})
+    return out, bad
+
+
 def _research_meta(meta: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
     unreadable: dict[str, str] = {}          # key → the text the app could not read
@@ -557,6 +604,13 @@ def _research_meta(meta: dict) -> dict[str, Any]:
             m = re.match(r"\s*(\d+)", str(raw))          # "7 sources"
             if m:
                 out[k] = int(m.group(1))
+    fw = meta.get("falsifier_watch")
+    if fw not in (None, "", [], {}):
+        entries, bad = _falsifier_watch(fw)
+        if entries:
+            out["falsifier_watch"] = entries
+        if bad:
+            unreadable["falsifier_watch"] = "; ".join(bad)[:160]
     pu = meta.get("price_used")
     if pu not in (None, ""):
         price, readable, extended = _price_used(pu)

@@ -7,6 +7,7 @@ OSS layout: ALL user data lives in an instance directory OUTSIDE the repo —
       .env                    secrets (API keys), chmod 600
       tickerbands.db          the database
       discussions/            research-discussion markdown files
+      rules.json              the user's own investing rules (My rules)
       schwab_token.json       broker OAuth token (if Schwab is used)
 `git pull` can never touch user data, and code never writes into the repo.
 
@@ -111,6 +112,9 @@ DB_PATH = env("DB_PATH") or os.path.join(TICKERBANDS_HOME, "tickerbands.db")
 DISCUSSIONS_DIR = env("DISCUSSIONS_DIR") or os.path.join(TICKERBANDS_HOME, "discussions")
 DISCUSSIONS_FAILED_DIR = os.path.join(DISCUSSIONS_DIR, "_failed")
 DISCOVERIES_DIR = os.path.join(TICKERBANDS_HOME, "discoveries")
+# the user's own investing rules (docs/RULES_SPEC.md) — read fresh on every
+# use, written atomically; a missing file means "no rules set"
+RULES_PATH = env("RULES_PATH") or os.path.join(TICKERBANDS_HOME, "rules.json")
 
 _paths_cfg = _CONFIG.get("paths") or {}
 SCHWAB_TOKEN_PATH = env("SCHWAB_TOKEN_PATH") or os.path.expanduser(

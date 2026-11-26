@@ -19,6 +19,7 @@ import {
 } from '@/components/analysis/Panels'
 import { fmtDate } from '@/lib/format'
 import { PremiumLensCard } from '@/components/analysis/PremiumLensCard'
+import { RulesCheckCard } from '@/components/analysis/RulesCheckCard'
 import { SetupScoreCard } from '@/components/analysis/SetupScoreCard'
 import { SnapshotHeader } from '@/components/analysis/SnapshotHeader'
 import { VolBandCard } from '@/components/analysis/VolBandCard'
@@ -136,9 +137,11 @@ function NewListingNote({ a, items, notApplicable }: {
   )
 }
 
-export default function Analysis({ symbol, setSymbol }: {
+export default function Analysis({ symbol, setSymbol, onEditRules, onOpenRules }: {
   symbol: string | null
   setSymbol: (s: string) => void
+  onEditRules?: (s: string) => void
+  onOpenRules?: () => void
 }) {
   const [askOpen, setAskOpen] = useState(false)
   const { data: a, isLoading, error } = useAnalysis(symbol)
@@ -234,6 +237,15 @@ export default function Analysis({ symbol, setSymbol }: {
             <div className="pt-4">
               <VerdictCard a={a} g={glossary} trust={stanceTrust} trustReason={stanceTrustReason}
                 onAskClaude={() => setAskOpen(true)} />
+            </div>
+          )}
+
+          {/* the user's own rules for this ticker — below the verdict, above
+              everything else (docs/RULES_SPEC.md §8) */}
+          {a.rules_check && (
+            <div className="pt-4">
+              <RulesCheckCard rc={a.rules_check} symbol={a.symbol}
+                onEditRules={onEditRules} onOpenRules={onOpenRules} />
             </div>
           )}
 

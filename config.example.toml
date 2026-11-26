@@ -15,6 +15,8 @@ quotes         = "yfinance"   # zero-key start; switch to your broker later
 daily_history  = "yfinance"
 option_chain   = "none"       # schwab provides this (needs greeks)
 account        = "none"       # your broker, or "none" to hide the Portfolio tab
+                              # (its read-only transactions feed My rules: the
+                              # month's purchase, tax lots and the scoreboard)
 fundamentals   = "finnhub"
 news_sentiment = "finnhub"
 news_headlines = "finnhub"
@@ -28,6 +30,11 @@ symbol_search  = "finnhub"
 [paths]
 # schwab_token = "~/.tickerbands/schwab_token.json"   # default
 # portfolio_db = ""    # optional legacy sqlite to one-time-import watchlist from
+
+# My rules (docs/RULES_SPEC.md): your own investing rules live in
+# ~/.tickerbands/rules.json — in the instance directory, never in the repo.
+# Edit them on the Rules page (or import a file there); the app writes the
+# file atomically. Override the location with TICKERBANDS_RULES_PATH.
 
 # ~/.tickerbands/.env example:
 #   FINNHUB_KEY=xxxxxxxx

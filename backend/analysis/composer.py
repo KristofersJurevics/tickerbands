@@ -27,7 +27,7 @@ from typing import Any, Callable  # noqa: F401
 import config
 from analysis import (earnings_moves, fundamentals_ttm, market_clock, news_lex,
                       news_relevance, options_iv, price_basis, report_view,
-                      research_quality,
+                      research_quality, rules_check, rules_scoreboard, rules_store,
                       setup_score, statements, value_lens, vol_bands)
 import time
 
@@ -183,6 +183,157 @@ def portfolio_history(limit: int = 500) -> list[dict[str, Any]]:
         return [dict(r) for r in reversed(rows)]
     finally:
         conn.close()
+
+
+# ─── My rules: account transactions, the per-ticker check, the overview ───────
+
+TRANSACTIONS_TTL = 30 * 60             # the account's history; a new trade shows within 30 min
+TRANSACTIONS_RETRY_SECONDS = 15 * 60   # a failing provider is not asked again for 15 min
+
+
+def account_transactions(force: bool = False) -> dict[str, Any]:
+    """{"transactions": [normalized] | None, "from": date | None, "missing":
+    why | None} through the cache. Read-only provider capability
+    `transactions`; any failure degrades to "transactions not available"."""
+    fn = registry.resolve("transactions")
+    if fn is None:
+        return {"transactions": None, "from": None,
+                "missing": "transactions not available — the account provider has none"}
+    try:
+        w = _cached_with_backoff("transactions:ACCOUNT", TRANSACTIONS_TTL, fn, force=force,
+                                 backoff=TRANSACTIONS_RETRY_SECONDS)
+    except (ProviderError, TypeError) as e:
+        return {"transactions": None, "from": None,
+                "missing": (f"transactions not available ({getattr(e, 'reason', 'error')}: "
+                            f"{getattr(e, 'detail', e)})")[:200]}
+    d = w.get("data") or {}
+    if w.get("source") == "stale":
+        hrs = round((w.get("age_seconds") or 0) / 3600, 1)
+        return {"transactions": None, "from": None,
+                "missing": f"transactions not available — the provider is failing (last list "
+                           f"{hrs} h old)"}
+    if not isinstance(d, dict) or not d.get("available"):
+        return {"transactions": None, "from": None, "missing": "transactions not available"}
+    return {"transactions": list(d.get("transactions") or []), "from": d.get("from"),
+            "missing": None}
+
+
+def _account_for_rules(force: bool) -> tuple[dict | None, str | None, str | None]:
+    """(account, missing, stale) for the rules check — the same cached
+    account the report's position fields come from."""
+    if not config.FEATURES.get("ownership", True):
+        return None, "no account connected (ownership is switched off)", None
+    try:
+        w = portfolio(force)
+    except ProviderError as e:
+        return None, f"no account connected ({e.reason}: {e.detail})"[:200], None
+    stale = None
+    if w.get("source") == "stale":
+        stale = (f"account data is stale ({round((w.get('age_seconds') or 0) / 60)} min old; "
+                 "the account provider is failing)")
+    return w["data"], None, stale
+
+
+def _my_rules_excerpt(symbol: str) -> dict[str, Any] | None:
+    """The user's own entry for this ticker, their limits and the groups the
+    ticker belongs to — what the research prompt's <my_rules> block prints
+    beside the computed rows. None when no rules are set or the file cannot
+    be read. Never raises."""
+    try:
+        st = rules_store.load()
+        if not st.get("exists") or st.get("error"):
+            return None
+        doc = st.get("doc") or {}
+        sym = rules_store.norm_symbol(symbol)
+        holding = next((h for h in doc.get("holdings") or []
+                        if rules_store.norm_symbol(h.get("symbol")) == sym), None)
+        groups = {g: list(m) for g, m in (doc.get("groups") or {}).items()
+                  if sym in {rules_store.norm_symbol(x) for x in m or []}}
+        return {"holding": holding, "limits": doc.get("limits"), "groups": groups,
+                "enabled": doc.get("enabled")}
+    except Exception:  # noqa: BLE001 — a context block must not fail the page
+        return None
+
+
+def _rules_check_for(symbol: str, basis: dict, position_env: dict, bars: list[dict],
+                     big_sessions: list[dict], filings: list[dict], reg_hits: list[dict],
+                     notes: list[dict], statuses: list[dict], force: bool,
+                     now_ny: dt.datetime) -> dict[str, Any]:
+    """The payload's `rules_check`. Never raises (a context block must not
+    fail the page). No rules file → status "no_rules" and nothing fetched.
+    `force` does not reach the transactions (see below)."""
+    try:
+        st = rules_store.load()
+        if not st["exists"] or st["error"]:
+            return rules_check.build_rules_check(symbol, st, {}, now_ny)
+        if position_env.get("status") in ("unavailable", "disabled"):
+            why = ": ".join(str(x) for x in (position_env.get("error_reason") or "disabled",
+                                             position_env.get("error_detail")) if x)
+            acct, a_missing, a_stale = None, f"no account connected ({why})"[:200], None
+        else:
+            acct, a_missing, a_stale = _account_for_rules(False)
+        # the cached copy (refetched once older than TRANSACTIONS_TTL): a forced
+        # analysis or a report export must not refetch ~400 days of history —
+        # only GET /api/rules/overview?refresh=1 forces it
+        tx = account_transactions(False)
+        price = basis.get("price")
+        ctx = {
+            "price": price,
+            "price_missing": (None if price is not None else
+                              "; ".join(basis.get("warnings") or []) or "price unavailable"),
+            "account": acct, "account_missing": a_missing, "account_stale": a_stale,
+            "sessions": big_sessions if bars else None,
+            "sessions_missing": None if bars else "no completed daily bars",
+            "filings": filings, "regulatory_hits": reg_hits,
+            "transactions": tx["transactions"], "transactions_missing": tx["missing"],
+            "transactions_from": tx["from"],
+            "falsifier_watch": research_quality.standing_falsifier_watch(notes, statuses),
+        }
+        return rules_check.build_rules_check(symbol, st, ctx, now_ny)
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "rows": [], "room_to_add": None,
+                "as_of": now_ny.isoformat(timespec="minutes"), "warnings": [],
+                "error": f"rules check failed: {type(e).__name__}: {e}"[:200],
+                "message": f"rules check failed: {type(e).__name__}"}
+
+
+def rules_overview(force: bool = False) -> dict[str, Any]:
+    """GET /api/rules/overview: the portfolio-level view (spec §5) and the
+    quarterly scoreboard (§6)."""
+    st = rules_store.load()
+    now = market_clock.now_ny()
+    if not st["exists"] or st["error"]:
+        return rules_check.build_overview(st, {}, now)
+    acct, a_missing, a_stale = _account_for_rules(force)
+    tx = account_transactions(force)
+    ctx = {"account": acct, "account_missing": a_missing, "account_stale": a_stale,
+           "transactions": tx["transactions"], "transactions_missing": tx["missing"],
+           "transactions_from": tx["from"]}
+    out = rules_check.build_overview(st, ctx, now)
+    if st["doc"]["enabled"].get("scoreboard", True):
+        lim = st["doc"]["limits"]
+        bench = str(lim.get("benchmark") or "SPY").upper()
+        closes: dict[str, list[dict]] = {}
+
+        def bars_for(sym: str) -> list[dict]:
+            if sym not in closes:
+                closes[sym] = _bars_2y(sym, False) or []
+            return closes[sym]
+
+        def price_on(sym: str, day: str) -> float | None:
+            prior = [b for b in bars_for(str(sym or "").upper()) if b["date"] <= day]
+            return float(prior[-1]["close"]) if prior else None
+
+        try:
+            out["scoreboard"] = rules_scoreboard.build_scoreboard(
+                lim, portfolio_history(100_000),
+                (acct or {}).get("total_value") if not a_stale else None,
+                tx["transactions"], tx["from"], tx["missing"], bars_for(bench), now.date(),
+                price_on=price_on, current_missing=a_missing or a_stale)
+        except Exception as e:  # noqa: BLE001
+            out["scoreboard"] = {"benchmark": bench, "periods": [],
+                                 "error": f"scoreboard failed: {type(e).__name__}: {e}"[:200]}
+    return out
 
 
 def _position_section(symbol: str, force: bool) -> dict[str, dict]:
@@ -672,7 +823,9 @@ def _context_hash(payload: dict) -> str:
                          # derived presentation layer + clock-dependent bits
                          "report_view", "news_window", "research_flags",
                          "big_move_sessions", "statements_meta",
-                         "recent_sessions", "security", "is_new_listing"}}
+                         "recent_sessions", "security", "is_new_listing",
+                         # the user's own rules: clock- and account-dependent
+                         "rules_check", "my_rules"}}
     if isinstance(slim.get("price_basis"), dict):
         slim["price_basis"] = {k: v for k, v in slim["price_basis"].items()
                                if k != "generated_ny"}
@@ -1059,6 +1212,13 @@ def analyze(symbol: str, force: bool = False, now: dt.datetime | None = None,
             cs_f = rv_view["fields"].get("claude_stance")
             if cs_f is not None:
                 cs_f["warnings"] = list(cs_f.get("warnings") or []) + vflags
+    # ── the user's own rules (docs/RULES_SPEC.md §3) — the "for you" part;
+    # nothing here feeds the verdict, the Setup Score or any signal ─────────
+    rules_chk = _rules_check_for(
+        symbol, basis, sections["position"], bars, big_sessions, filings, reg_hits,
+        notes, [note_status.get(n.get("id")) or {} for n in notes],
+        force or fresh_core, now_ny)
+    report_view.add_my_rules_fields(rv_view, rules_chk)
     payload: dict[str, Any] = {
         "symbol": symbol,
         "generated_ts": dt.datetime.now().isoformat(timespec="seconds"),
@@ -1137,6 +1297,8 @@ def analyze(symbol: str, force: bool = False, now: dt.datetime | None = None,
         "earnings_confirm": earn_confirm,
         "social": sections["social"].get("data"),
         "position": pos_data,
+        "rules_check": rules_chk,
+        "my_rules": _my_rules_excerpt(symbol),
         "report_view": rv_view,
     }
     payload["context_hash"] = _context_hash(payload)

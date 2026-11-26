@@ -68,6 +68,15 @@ def write_md(dirpath, ticker, name, frontmatter_lines, body="# Analysis\n\nSolid
 
 
 @pytest.fixture(autouse=True)
+def _no_real_rules_file(tmp_path, monkeypatch):
+    """Tests must not read the rules a developer keeps in their own instance
+    directory: point the rules store at a path that does not exist. Tests of
+    the store set their own path."""
+    import config
+    monkeypatch.setattr(config, "RULES_PATH", str(tmp_path / "no-rules-here.json"))
+
+
+@pytest.fixture(autouse=True)
 def _notes_written_on_new_york_time(monkeypatch):
     """A discussion's naive `created_ts` is machine-local time. Pin "local" to
     New York so note-vs-session-close tests give the same answer on any

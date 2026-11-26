@@ -1,10 +1,11 @@
-import { BookOpen, Briefcase, Compass, Eye, LineChart, MessagesSquare, Settings2, Telescope } from 'lucide-react'
+import { BookOpen, Briefcase, Compass, Eye, LineChart, ListChecks, MessagesSquare, Settings2, Telescope } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { cn } from '@/lib/utils'
 
 export const TABS = [
   { key: 'analysis', label: 'Analysis', icon: LineChart },
   { key: 'portfolio', label: 'Portfolio', icon: Briefcase },
+  { key: 'rules', label: 'Rules', icon: ListChecks },
   { key: 'discover', label: 'Discover', icon: Compass },
   { key: 'watchlist', label: 'Watchlist', icon: Eye },
   { key: 'discussions', label: 'Discussions', icon: MessagesSquare },

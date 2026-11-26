@@ -543,6 +543,8 @@ export interface Analysis {
   claude_stance: ClaudeStance | null
   valuation_range?: ValuationRange | null
   rule_inputs?: RuleInputs | RuleInput[] | null
+  // the user's own rules applied to this ticker (docs/RULES_SPEC.md §3)
+  rules_check?: import('./rules').RulesCheck | null
   // < 252 completed sessions since the first trade (spec §3 new-listing cap);
   // is_new_listing stays the < 21-session price-history flag
   listed_under_a_year?: boolean

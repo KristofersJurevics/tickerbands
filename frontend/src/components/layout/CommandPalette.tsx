@@ -2,7 +2,7 @@
 // live name→ticker search ("apple" → AAPL).
 import { Command } from 'cmdk'
 import { AnimatePresence, motion } from 'framer-motion'
-import { BookOpen, Briefcase, Building2, Eye, LineChart, MessagesSquare, Search, Settings2 } from 'lucide-react'
+import { BookOpen, Briefcase, Building2, Eye, LineChart, ListChecks, MessagesSquare, Search, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useSymbolSearch, useWatchlist } from '@/hooks'
 import type { TabKey } from './Sidebar'
@@ -117,6 +117,7 @@ export function CommandPalette({ onTicker, onTab }: {
                   {([
                     ['analysis', 'Analysis', LineChart],
                     ['portfolio', 'Portfolio', Briefcase],
+                    ['rules', 'Rules', ListChecks],
                     ['watchlist', 'Watchlist', Eye],
                     ['discussions', 'Discussions', MessagesSquare],
                     ['settings', 'Settings', Settings2],

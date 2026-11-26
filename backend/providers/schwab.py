@@ -438,6 +438,215 @@ def fetch_account_positions() -> dict[str, Any]:
     }
 
 
+# ─── account transactions (My rules: purchases, lots, flows) — READ-ONLY ───────
+# Only get_account_numbers / get_transactions are called here. Nothing in this
+# codebase places, replaces or cancels an order.
+
+TRANSACTIONS_LOOKBACK_DAYS = 400     # previous quarter + a year of holding periods
+TRANSACTIONS_WINDOW_DAYS = 60        # one request per window (schwab-py documents 60)
+_DEPOSIT_TYPES = {"ACH_RECEIPT", "CASH_RECEIPT", "WIRE_IN"}
+_WITHDRAWAL_TYPES = {"ACH_DISBURSEMENT", "CASH_DISBURSEMENT", "WIRE_OUT"}
+_SIGNED_CASH_TYPES = {"ELECTRONIC_FUND", "JOURNAL"}
+
+
+def _tx_ny_date(raw: Any) -> str | None:
+    """Schwab time ("2026-12-01T03:00:00+0000" / "...Z") → New York date."""
+    import re as _re
+    from analysis import market_clock as mc
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = s.replace("Z", "+00:00")
+    s = _re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", s)
+    try:
+        t = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return s[:10] if _re.match(r"\d{4}-\d{2}-\d{2}", s) else None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return mc.to_ny(t).date().isoformat()
+
+
+def _security_item(items: list) -> dict | None:
+    for it in items or []:
+        inst = (it or {}).get("instrument") or {}
+        sym = str(inst.get("symbol") or "")
+        if sym and not sym.startswith("CURRENCY") and inst.get("assetType") != "CURRENCY" \
+                and not it.get("feeType"):
+            return it
+    return None
+
+
+def normalize_transactions(raw: list[dict] | None) -> list[dict[str, Any]]:
+    """Schwab Trader API transactions → [{id, date (New York), type, symbol,
+    qty, price, amount, description}], oldest first. type ∈ buy | sell |
+    dividend | deposit | withdrawal | transfer_in | transfer_out | restated |
+    other. `restated` = a position re-recorded inside the account with its
+    cost (not a purchase, not a flow).
+    `amount` = the transaction's net cash effect (Schwab netAmount). Pure.
+
+    Mapping (from the published API shape; not verified against every
+    account type): TRADE → buy/sell by positionEffect, else the sign of the
+    security leg's amount, else of netAmount; RECEIVE_AND_DELIVER → transfer
+    in/out by the security leg's sign (a description naming a split → other);
+    DIVIDEND_OR_INTEREST → dividend; ACH/cash/wire receipts → deposit,
+    disbursements → withdrawal; ELECTRONIC_FUND / JOURNAL → by the sign of
+    netAmount; anything else → other."""
+    out = []
+    for t in raw or []:
+        if not isinstance(t, dict):
+            continue
+        typ = str(t.get("type") or "").upper()
+        net = float(t.get("netAmount") or 0.0)
+        items = t.get("transferItems") or []
+        sec = _security_item(items)
+        inst = (sec or {}).get("instrument") or {}
+        sym = (inst.get("symbol") or "").upper() or None
+        if sym is None and typ == "DIVIDEND_OR_INTEREST":
+            for it in items:
+                s = ((it or {}).get("instrument") or {}).get("symbol")
+                if s and not str(s).startswith("CURRENCY"):
+                    sym = str(s).upper()
+                    break
+        amt = float((sec or {}).get("amount") or 0.0)
+        qty = abs(amt) or None
+        price = (sec or {}).get("price")
+        if not price and sec and amt and (sec.get("cost") is not None):
+            price = abs(float(sec["cost"]) / amt) or None
+        desc = str(t.get("description") or "")
+        kind = "other"
+        eff = str((sec or {}).get("positionEffect") or "").upper()
+        if typ == "TRADE" and sec and not net and not eff and amt > 0:
+            # "System transfer": the broker re-records a position inside the
+            # same account (seen on an account-type change) with its
+            # cost. Not a purchase and not money entering the account.
+            kind = "restated"
+        elif typ == "TRADE" and sec:
+            if eff == "OPENING" and amt >= 0:
+                kind = "buy"
+            elif eff == "CLOSING" and amt <= 0:
+                kind = "sell"
+            elif amt:
+                kind = "buy" if amt > 0 else "sell"
+            else:
+                kind = "buy" if net < 0 else "sell"
+        elif typ == "RECEIVE_AND_DELIVER" and sec:
+            if "SPLIT" in desc.upper():
+                kind = "other"
+            elif not eff and net and abs(abs(net) - abs(amt)) < 1e-9:
+                # a notice row: netAmount repeats the share count and there is
+                # no position effect. Seen on a stock-award vest next to the
+                # rows that actually move the shares; counting both doubled
+                # the position (checked against the shares held).
+                kind = "other"
+            else:
+                kind = "transfer_in" if amt > 0 else "transfer_out"
+        elif typ == "DIVIDEND_OR_INTEREST":
+            kind = "dividend"
+        elif typ in _DEPOSIT_TYPES:
+            kind = "deposit"
+        elif typ in _WITHDRAWAL_TYPES:
+            kind = "withdrawal"
+        elif typ in _SIGNED_CASH_TYPES or (typ == "RECEIVE_AND_DELIVER" and not sec):
+            kind = "deposit" if net > 0 else "withdrawal" if net < 0 else "other"
+        out.append({"id": t.get("activityId") or t.get("transactionId"),
+                    "date": _tx_ny_date(t.get("time") or t.get("tradeDate")),
+                    "type": kind, "symbol": sym if kind not in ("deposit", "withdrawal")
+                    else None,
+                    "qty": qty if kind in _SHARE_KINDS else None,
+                    "price": float(price) if price and kind in _SHARE_KINDS else None,
+                    "amount": 0.0 if typ == "RECEIVE_AND_DELIVER" and sec else net,
+                    "description": desc, "_raw_type": typ,
+                    "_time": str(t.get("time") or t.get("tradeDate") or "")})
+    out = [x for x in out if x["date"]]
+    out.sort(key=lambda x: (x["date"], x["_time"]))
+    _cancel_internal_pairs(out)
+    for x in out:
+        x.pop("_raw_type", None)
+        x.pop("_time", None)
+    return out
+
+
+_SHARE_KINDS = ("buy", "sell", "transfer_in", "transfer_out", "restated")
+
+
+def _cancel_internal_pairs(rows: list[dict]) -> None:
+    """Moves inside the same account come as two rows on one day that undo
+    each other: shares out and the same shares back in (cash side ↔ margin
+    side), or a JOURNAL of −x next to one of +x (sweeps, "TRF FUNDS TO/FRM
+    TYPE"). Neither is money or stock entering or leaving the account, so
+    both rows become `other`. In place."""
+    open_shares: dict[tuple, list[dict]] = {}
+    open_cash: dict[tuple, list[dict]] = {}
+    for x in rows:
+        if x["type"] in ("transfer_in", "transfer_out"):
+            k = (x["date"], x["symbol"], round(x["qty"] or 0.0, 6))
+            other = [y for y in open_shares.get(k, []) if y["type"] != x["type"]]
+            if other:
+                y = other[0]
+                open_shares[k].remove(y)
+                x["type"] = y["type"] = "other"
+                x["qty"] = y["qty"] = x["price"] = y["price"] = None
+            else:
+                open_shares.setdefault(k, []).append(x)
+        elif x["type"] in ("deposit", "withdrawal") and x.get("_raw_type") == "JOURNAL":
+            k = (x["date"], round(abs(x["amount"]), 2))
+            other = [y for y in open_cash.get(k, []) if y["type"] != x["type"]]
+            if other:
+                y = other[0]
+                open_cash[k].remove(y)
+                x["type"] = y["type"] = "other"
+            else:
+                open_cash.setdefault(k, []).append(x)
+
+
+def fetch_transactions(days: int = TRANSACTIONS_LOOKBACK_DAYS) -> dict[str, Any]:
+    """Every linked account's transactions over the last `days`, requested
+    in TRANSACTIONS_WINDOW_DAYS windows (newest first) because the API
+    limits the date range per call. A window that fails after at least one
+    succeeded ends the walk: `from` then says how far back the list goes.
+    READ-ONLY: get_account_numbers + get_transactions only."""
+    client = _make_client()
+    try:
+        resp = client.get_account_numbers()
+        resp.raise_for_status()
+        hashes = [a.get("hashValue") for a in resp.json() or [] if a.get("hashValue")]
+    except ProviderError:
+        raise
+    except Exception as e:
+        raise ProviderError("unavailable", f"account numbers failed: {e}")
+    if not hashes:
+        raise ProviderError("no_data", "no linked account")
+    end = dt.datetime.now(dt.timezone.utc)
+    earliest = end - dt.timedelta(days=days)
+    raw: list[dict] = []
+    covered: list[dt.datetime] = []      # per account: how far back its list goes
+    errors: list[str] = []
+    for h in hashes:
+        w_end = end
+        while w_end > earliest:
+            w_start = max(earliest, w_end - dt.timedelta(days=TRANSACTIONS_WINDOW_DAYS))
+            try:
+                r = client.get_transactions(h, start_date=w_start, end_date=w_end)
+                r.raise_for_status()
+                data = r.json()
+            except Exception as e:     # noqa: BLE001 — keep what was fetched
+                errors.append(f"{w_start.date()}–{w_end.date()}: {e}"[:160])
+                if w_end == end:
+                    raise ProviderError("unavailable", f"transactions failed: {e}")
+                break
+            raw.extend(data if isinstance(data, list) else [])
+            w_end = w_start
+        covered.append(w_end)
+    # the combined list is complete only from the latest of the accounts' starts
+    covered_from = max(covered) if covered else end
+    from analysis import market_clock as mc
+    return {"available": True, "transactions": normalize_transactions(raw),
+            "from": mc.to_ny(covered_from).date().isoformat(),
+            "to": mc.to_ny(end).date().isoformat(), "source": "Schwab",
+            "errors": errors}
+
+
 def fetch_chain_for_lens(symbol: str, dte_max: int = 35) -> dict[str, Any]:
     """Filtered option chain for the premium-seller lens: per-contract strike,
     bid/ask/mark, DELTA (the market's breach probability), OI, volume, DTE.

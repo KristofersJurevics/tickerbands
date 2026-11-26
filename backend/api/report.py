@@ -224,6 +224,48 @@ def _fcard(title: str, fields: dict, keys: list[str], extra: str = "") -> str:
     return f"<div class='card'><h2>{esc(title)}</h2><table><tbody>{rows}</tbody></table>{extra}</div>"
 
 
+_RULE_STATE_WORD = {"blocked": "Blocked", "attention": "Check", "unknown": "—", "ok": "OK"}
+
+
+def _my_rules_html(rc: dict | None) -> str:
+    """The Rules check (docs/RULES_SPEC.md §3) as one card, blocked rows
+    first — the same rows the analysis page shows. Placed above the
+    discussion text. No rules → one line."""
+    if not rc:
+        return ""
+    status = rc.get("status")
+    if status == "no_rules":
+        return ("<div class='card'><h2>My rules</h2><p class='mut'>"
+                f"{esc(rc.get('message') or 'No rules set — add them on the Rules page')}"
+                "</p></div>")
+    if status == "error":
+        return (f"<div class='card'><h2>My rules</h2><span class='chip bad'>⚠ "
+                f"{esc(rc.get('error') or 'rules check failed')}</span></div>")
+    order = {"blocked": 0, "attention": 1, "unknown": 2, "ok": 3}
+    rows = sorted(enumerate(rc.get("rows") or []),
+                  key=lambda ir: (order.get(ir[1].get("state"), 9), ir[0]))
+    body = ""
+    for _, r in rows:
+        st = r.get("state") or "unknown"
+        cls = " class='bad'" if st == "blocked" else ""
+        sub = ""
+        if r.get("key") == "falsifier_watch":
+            items = (r.get("inputs") or {}).get("items") or []
+            sub = "".join(f"<div class='cond'>{esc(i.get('id'))}: {esc(i.get('text'))} — "
+                          f"{esc(i.get('display'))}</div>" for i in items)
+        detail = (f"<div class='cond'>{esc(r.get('detail'))}</div>" if r.get("detail") else "")
+        chips = "".join(f"<span class='chip'>⚠ {esc(w)}</span>" for w in r.get("warnings") or [])
+        body += (f"<tr><td>{esc(r.get('label'))}<div class='basis'>{esc(r.get('rule'))}</div></td>"
+                 f"<td{cls}><b>{esc(_RULE_STATE_WORD.get(st, st))}</b> · {esc(r.get('result'))}"
+                 f"{detail}{sub}{chips}</td></tr>")
+    notes = "".join(f"<p class='mut' style='margin:6px 0 0'>{esc(w)}</p>"
+                    for w in rc.get("warnings") or [])
+    return (f"<div class='card'><h2>My rules</h2><table><tbody>{body}</tbody></table>{notes}"
+            "<p class='disclaimer'>Your own rules, applied as written. The app is a referee, "
+            "not an adviser: nothing here predicts direction or changes the verdict or the "
+            "Setup Score.</p></div>")
+
+
 def build_report_html(a: dict, discussions: list[dict],
                       decisions: list[dict]) -> str:
     """Compose the full report from the analysis payload + this ticker's
@@ -503,6 +545,7 @@ def build_report_html(a: dict, discussions: list[dict],
 {f'<p class="mut" style="margin:2px 0 8px">{esc(cov_line)}</p>' if cov_line else ''}
 {_sparkline_svg(a.get('chart') or [], a.get('band'))}
 
+{_my_rules_html(a.get('rules_check'))}
 {score_html}
 <div class="grid">
 {fund_html}{val_html}{opt_html}{news_html}{ctx_html}

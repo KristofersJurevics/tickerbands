@@ -320,8 +320,10 @@ _SCHEDULE_WORD = {12: "monthly", 4: "quarterly", 2: "semi-annual", 1: "annual"}
 
 # ─── field groups (the UI renders a report generically, group by group) ────────
 
-GROUPS = ("price", "fundamentals", "fund", "bank", "valuation", "rules", "options", "context",
-          "position", "news", "research")
+# "my_rules" = the user's own rules check (docs/RULES_SPEC.md §3), near the
+# top; "rules" = the stock-level soft-signal arithmetic (rule_inputs)
+GROUPS = ("price", "my_rules", "fundamentals", "fund", "bank", "valuation", "rules", "options",
+          "context", "position", "news", "research")
 _GROUP_OF = {
     **{k: "price" for k in ("price", "after_hours", "day_move", "day_move_sigma", "band_next")},
     **{k: "fundamentals" for k in (
@@ -1589,6 +1591,47 @@ def add_rule_fields(view: dict[str, Any], ri: dict[str, Any] | None) -> None:
                items=items, filed=ri.get("filed"))
     f["group"] = "rules"
     view.setdefault("fields", {})[f["key"]] = f
+
+
+MY_RULES_STATE_ORDER = {"blocked": 0, "attention": 1, "unknown": 2, "ok": 3}
+
+
+def add_my_rules_fields(view: dict[str, Any], rc: dict[str, Any] | None) -> None:
+    """One report field per Rules check row (payload `rules_check`, docs/
+    RULES_SPEC.md §3), key `my_rules_<row key>`, group "my_rules". `display`
+    is the row's plain-language result, `basis` its detail (what is missing
+    for a "—" row), `state` ok · blocked · attention · unknown, `order` puts
+    blocked rows first. With no rules file nothing is added (the UI shows
+    one line); an unreadable file adds one `my_rules_error` field."""
+    if not rc:
+        return
+    fields = view.setdefault("fields", {})
+    if rc.get("status") == "error":
+        f = _field("my_rules_error", "My rules", None, "—", "your rules file", rc.get("as_of"),
+                   "", "", warnings=[rc.get("error") or "rules check failed"],
+                   status="no_data", state="unknown", order=0)
+        f["group"] = "my_rules"
+        fields[f["key"]] = f
+        return
+    if rc.get("status") != "ok":
+        return
+    rows = sorted(enumerate(rc.get("rows") or []),
+                  key=lambda ir: (MY_RULES_STATE_ORDER.get(ir[1].get("state"), 9), ir[0]))
+    for n, (_, r) in enumerate(rows):
+        unknown = r.get("state") == "unknown"
+        f = _field(f"my_rules_{r['key']}", r.get("label") or r["key"],
+                   None if unknown else r.get("value"),
+                   r.get("result") or "—", "your rules + the connected account",
+                   rc.get("as_of"), r.get("detail") or "", r.get("rule") or "",
+                   warnings=r.get("warnings") or [],
+                   status="no_data" if unknown else "ok",
+                   state=r.get("state"), detail=r.get("detail") or "", order=n,
+                   **({"items": (r.get("inputs") or {}).get("items") or []}
+                      if r["key"] == "falsifier_watch" else {}))
+        if not unknown and f["display"] == "—" and r.get("result"):
+            f["display"] = r["result"]
+        f["group"] = "my_rules"
+        fields[f["key"]] = f
 
 
 # ─── consistency checks ────────────────────────────────────────────────────────

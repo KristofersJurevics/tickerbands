@@ -1,4 +1,5 @@
 export * from './analysis'
+export * from './rules'
 import type { NoteFormat, ResearchMeta, Trust, ValueGrade, Verdict, RiskGrade } from './analysis'
 
 export interface WatchItem {

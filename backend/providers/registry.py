@@ -37,6 +37,9 @@ IMPLEMENTATIONS: dict[str, dict[str, Callable]] = {
                           "mock": (mock, "fetch_chain_for_lens")},
     "account": {"schwab": (schwab, "fetch_account_positions"),
                 "mock": (mock, "fetch_account_positions")},
+    # read-only account history (My rules: month's purchase, lots, flows)
+    "transactions": {"schwab": (schwab, "fetch_transactions"),
+                     "mock": (mock, "fetch_transactions")},
     "fundamentals": {"finnhub": (finnhub, "fetch_fundamentals"),
                      "mock": (mock, "fetch_fundamentals")},
     "dividend_history": {"yfinance": (yfinance, "fetch_dividends"),
@@ -90,7 +93,9 @@ _ALIAS = {"quotes_batch": "quotes", "option_chain_lens": "option_chain",
           "earnings_confirm": "eps_check", "statements_fallback": "eps_check",
           "rating_changes": "eps_check", "sec_filings": "insiders",
           "security_profile": "eps_check", "sec_exhibit": "insiders",
-          "long_history": "eps_check"}
+          "long_history": "eps_check",
+          # the account's own history comes from the account's provider
+          "transactions": "account"}
 
 
 def use_mock() -> bool:

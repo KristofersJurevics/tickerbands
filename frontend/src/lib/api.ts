@@ -2,8 +2,34 @@
 import type {
   ActionItem, Analysis, BandValidation, DecisionRow, Discussion, Glossary,
   Health, Lens, Portfolio, PortfolioIncome, PortfolioRisk, ScoreAudit,
+  OverrideEntry, RuleHolding, RuleLimits, RulesEnabled, RulesImportResult,
+  RulesOverview, RulesResponse,
   ScreenerRow, SearchResult, Settings, VrpReport, WatchItem, WhatIfResult,
 } from '@/types'
+
+/** FastAPI sends `detail` as a string, or (validation) a list of {loc, msg}. */
+function readableDetail(detail: unknown): string | null {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    const parts = detail.map((d) => {
+      if (typeof d === 'string') return d
+      if (d && typeof d === 'object') {
+        const o = d as { loc?: unknown[]; msg?: string }
+        const where = Array.isArray(o.loc) ? o.loc.filter((x) => x !== 'body').join('.') : ''
+        return [where, o.msg].filter(Boolean).join(': ')
+      }
+      return ''
+    }).filter(Boolean)
+    return parts.length ? parts.join('; ') : null
+  }
+  if (detail && typeof detail === 'object') {
+    const o = detail as { message?: unknown; error?: unknown }
+    if (typeof o.message === 'string') return o.message
+    if (typeof o.error === 'string') return o.error
+    return JSON.stringify(detail)
+  }
+  return null
+}
 
 class ApiError extends Error {
   status: number
@@ -19,7 +45,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     let detail = `${r.status}`
     try {
       const body = await r.json()
-      detail = body.detail ?? detail
+      detail = readableDetail(body.detail) ?? readableDetail(body.error) ?? detail
     } catch { /* non-JSON error body */ }
     throw new ApiError(r.status, detail)
   }
@@ -101,6 +127,26 @@ export const api = {
   saveWeights: (weights: Record<string, number>) =>
     req<{ ok: boolean; weights: Record<string, number> }>(`/api/settings/weights`, json('PUT', { weights })),
   health: () => req<Health>(`/api/health`),
+
+  // ─── My rules (docs/RULES_SPEC.md §2) ───
+  rules: () => req<RulesResponse>(`/api/rules`),
+  saveRuleLimits: (limits: RuleLimits) =>
+    req<RulesResponse>(`/api/rules/limits`, json('PUT', limits)),
+  saveRulesEnabled: (enabled: RulesEnabled) =>
+    req<RulesResponse>(`/api/rules/enabled`, json('PUT', enabled)),
+  saveRuleGroups: (groups: Record<string, string[]>) =>
+    req<RulesResponse>(`/api/rules/groups`, json('PUT', groups)),
+  saveRuleHolding: (holding: RuleHolding) =>
+    req<RulesResponse>(`/api/rules/holdings/${encodeURIComponent(holding.symbol)}`, json('PUT', holding)),
+  deleteRuleHolding: (symbol: string) =>
+    req<RulesResponse>(`/api/rules/holdings/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+  addRuleOverride: (entry: OverrideEntry) =>
+    req<RulesResponse>(`/api/rules/overrides`, json('POST', entry)),
+  importRules: (document: unknown, mode: 'replace' | 'merge', overwriteUnreadable = false) =>
+    req<RulesImportResult>(`/api/rules/import`, json('POST', {
+      document, mode, ...(overwriteUnreadable ? { overwrite_unreadable: true } : {}),
+    })),
+  rulesOverview: () => req<RulesOverview>(`/api/rules/overview`),
 }
 
 export { ApiError }

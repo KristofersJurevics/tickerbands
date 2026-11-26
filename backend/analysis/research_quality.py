@@ -545,7 +545,42 @@ def stance_flags(stance: dict | None, bars: list[dict] | None = None,
     met = m.get("plan_triggers_met") or []
     if met:
         out.append("trigger(s) met: " + "; ".join(str(x) for x in met))
+    out.extend(falsifier_watch_flags(stance))
     return out
+
+
+# ─── falsifier watch (docs/RULES_SPEC.md §7) ───────────────────────────────────
+
+def falsifier_watch_flags(row: dict | None) -> list[str]:
+    """A `falsifier_watch` entry marked `triggered` needs a source the
+    session opened; one without is flagged (it may be a guess)."""
+    out = []
+    for e in _meta(row).get("falsifier_watch") or []:
+        if isinstance(e, dict) and e.get("state") == "triggered" and not e.get("source"):
+            out.append(f"falsifier {e.get('id')} marked triggered without a source — the "
+                       "note must cite what it opened; check it before acting")
+    return out
+
+
+STANDING = (OK, STALE)
+
+
+def standing_falsifier_watch(notes: list[dict], statuses: list[dict]) -> dict[str, Any] | None:
+    """The falsifier watch of the newest research note that still stands
+    (status OK or STALE — not INVALID, not SUPERSEDED) and carries one.
+    `notes` newest first, `statuses` aligned (prior_note_status). → {"note_id",
+    "created_ts", "status", "entries", "unreadable", "flags"} or None."""
+    for n, st in zip(notes or [], statuses or []):
+        if (st or {}).get("status") not in STANDING:
+            continue
+        m = _meta(n)
+        unread = _unreadable(n).get("falsifier_watch")
+        if not m.get("falsifier_watch") and not unread:
+            continue
+        return {"note_id": n.get("id"), "created_ts": n.get("created_ts"),
+                "status": st.get("status"), "entries": list(m.get("falsifier_watch") or []),
+                "unreadable": unread, "flags": falsifier_watch_flags(n)}
+    return None
 
 
 def stance_conditions(stance: dict | None) -> dict[str, Any]:

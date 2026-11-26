@@ -395,6 +395,56 @@ def fetch_account_positions() -> dict[str, Any]:
     }
 
 
+def fetch_transactions(days: int = 400) -> dict[str, Any]:
+    """Account transactions consistent with fetch_account_positions: the
+    buys (and one transferred-in position with no recorded price) explain
+    every mock share, so FIFO lots rebuild exactly. Also a few deposits, a
+    withdrawal, quarterly dividends and one small recent buy, so the
+    month's-purchase and wash-sale rows have something to show offline.
+    Same shape as providers/schwab.fetch_transactions."""
+    today = _ny_today()
+    acct = fetch_account_positions()
+    txs: list[dict[str, Any]] = [
+        {"id": "m-dep-1", "date": (today - dt.timedelta(days=380)).isoformat(),
+         "type": "deposit", "symbol": None, "qty": None, "price": None,
+         "amount": 60_000.0, "description": "mock deposit"},
+        {"id": "m-wd-1", "date": (today - dt.timedelta(days=100)).isoformat(),
+         "type": "withdrawal", "symbol": None, "qty": None, "price": None,
+         "amount": -500.0, "description": "mock withdrawal"},
+        {"id": "m-dep-2", "date": (today - dt.timedelta(days=45)).isoformat(),
+         "type": "deposit", "symbol": None, "qty": None, "price": None,
+         "amount": 5_000.0, "description": "mock deposit"},
+    ]
+    for i, p in enumerate(acct["positions"]):
+        sym, qty, avg = p["symbol"], float(p["qty"]), float(p["avg_cost"])
+        first = (today - dt.timedelta(days=330 - i * 20)).isoformat()
+        if sym == "COIN":       # moved in from another broker: no price on record
+            txs.append({"id": f"m-ti-{sym}", "date": first, "type": "transfer_in",
+                        "symbol": sym, "qty": qty, "price": None, "amount": 0.0,
+                        "description": "mock transfer in"})
+            continue
+        recent = 3.0 if sym == "HIMS" else 0.0
+        txs.append({"id": f"m-buy-{sym}", "date": first, "type": "buy", "symbol": sym,
+                    "qty": qty - recent, "price": avg, "amount": round(-(qty - recent) * avg, 2),
+                    "description": "mock buy"})
+        if recent:
+            px = fetch_quote(sym)["close_prev"]
+            txs.append({"id": f"m-buy2-{sym}", "date": (today - dt.timedelta(days=5)).isoformat(),
+                        "type": "buy", "symbol": sym, "qty": recent, "price": px,
+                        "amount": round(-recent * px, 2), "description": "mock buy"})
+        if p.get("asset_type") == "ETF" or sym in ("MSFT", "VXUS", "AVUV"):
+            for q in range(1, 4):
+                txs.append({"id": f"m-div-{sym}-{q}",
+                            "date": (today - dt.timedelta(days=91 * q - 7)).isoformat(),
+                            "type": "dividend", "symbol": sym, "qty": None, "price": None,
+                            "amount": round(qty * 0.4, 2), "description": "mock dividend"})
+    txs = [t for t in txs if t["date"] >= (today - dt.timedelta(days=days)).isoformat()]
+    txs.sort(key=lambda t: t["date"])
+    return {"available": True, "transactions": txs,
+            "from": (today - dt.timedelta(days=days)).isoformat(),
+            "to": today.isoformat(), "source": "mock", "errors": []}
+
+
 def fetch_chain_for_lens(symbol: str, dte_max: int = 35) -> dict[str, Any]:
     """Deterministic chain: strikes ±2..12% around spot at 3 expiries, deltas
     from a rough normal approx so implied-vs-empirical edges are non-trivial."""
