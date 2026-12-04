@@ -433,6 +433,8 @@ export interface PriceBasis {
   price_kind: 'live' | 'official_close' | null
   session_date: string | null
   prior_close: number | null
+  /** Date of the prior official close (the close the day's band was set at). */
+  prior_date?: string | null
   day_move_pct: number | null
   move_word: string | null
   is_today: boolean
