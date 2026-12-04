@@ -931,9 +931,25 @@ def owner_line(row: dict | None, owned: bool | None = None) -> str | None:
         return None
     own, not_own = OWNER_LINES[v]
     o = _owned_for_line(row, owned)
+    # an attractive verdict speaks of adding or buying: that half follows
+    # the user's Rules check (`rules_add`, analysis/rules_verdict.py) — "room
+    # to add" is said only with the dollars and shares every check allows
+    ra = (row or {}).get("rules_add") if v == "attractive" else None
+    st = (ra or {}).get("status")
+    reasons = "; ".join(str(x) for x in (ra or {}).get("reasons") or [])
     if o is True:
+        if st == "blocked":
+            return f"You own it: adds blocked — {reasons}"
+        if st == "unknown":
+            return f"You own it: adds not checked against your rules — {reasons}"
+        if st == "room":
+            return f"You own it: room to add — {ra.get('room')}"
+        if st == "no_rules":
+            return "You own it: room to add by the verdict — no rules set to check it against"
         return f"You own it: {own.lower()}"
     if o is False:
+        if st == "blocked":
+            return f"Not owned: {not_own.lower()} — your rules block a buy: {reasons}"
         return f"Not owned: {not_own.lower()}"
     return f"If you own it: {own.lower()} · if not: {not_own.lower()}"
 

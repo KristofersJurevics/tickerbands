@@ -1,8 +1,10 @@
 // Sticky ticker header: animated price (Robinhood-style NumberFlow), day
 // change, the 80% range headline, today's-move z-score, earnings countdown.
 // Stays pinned while the user scrolls the section grid.
+import { useRef, useState } from 'react'
 import NumberFlow from '@number-flow/react'
-import { CalendarClock, Eye, EyeOff, FileDown, MessageSquarePlus, Moon, RefreshCw } from 'lucide-react'
+import { CalendarClock, Eye, EyeOff, FileDown, FileText, MessageSquarePlus, Moon, RefreshCw } from 'lucide-react'
+import { api, reportUrl } from '@/lib/api'
 import { fmtAge, fmtMoney, fmtPct, plColor, staleIsSerious } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge, Button, Stat } from '@/components/ui'
@@ -28,6 +30,46 @@ export function SnapshotHeader({ a, onRefresh, refreshing, onAskClaude, watched,
 }) {
   const q = a.quote
   const { on: ahOn, toggle: ahToggle } = useExtendedHours()
+
+  // Export: the PDF page and the .md file come from one report run (one
+  // stored bundle on the server), so the two never disagree. The run made
+  // by the first export is reused for the other format for 10 minutes; the
+  // Refresh button or another ticker drops it. The page's own once-a-minute
+  // data refresh does not: a PDF read for a few minutes and then downloaded
+  // as .md must still be the same run.
+  const runRef = useRef<{ symbol: string; run: string; at: number } | null>(null)
+  const [exporting, setExporting] = useState<'html' | 'md' | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const exportReport = async (format: 'html' | 'md') => {
+    // opened inside the click, before any await — a tab opened later is blocked
+    const tab = format === 'html' ? window.open('', '_blank') : null
+    setExporting(format)
+    setExportError(null)
+    try {
+      const kept = runRef.current
+      const reuse = kept && kept.symbol === a.symbol && Date.now() - kept.at < 10 * 60_000
+        ? kept.run : null
+      const made = await api.reportRun(a.symbol, reuse)
+      if (made.run !== reuse) runRef.current = { symbol: a.symbol, run: made.run, at: Date.now() }
+      const url = reportUrl(a.symbol, made.run, format)
+      if (format === 'html') {
+        if (tab) tab.location.href = url
+        else window.open(url, '_blank')
+      } else {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `${made.name}.md`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+      }
+    } catch (e) {
+      tab?.close()
+      setExportError((e as Error).message || 'export failed')
+    } finally {
+      setExporting(null)
+    }
+  }
 
   // One price basis, same as the report (2026-11-21 audit): the big number is
   // the live regular-session price when the market is open, otherwise the
@@ -160,13 +202,24 @@ export function SnapshotHeader({ a, onRefresh, refreshing, onAskClaude, watched,
             <MessageSquarePlus className="h-4 w-4" /> Ask Claude
           </Button>
           <Button
-            className="px-2.5" ariaLabel="Export report"
-            onClick={() => window.open(`/api/analysis/${a.symbol}/report`, '_blank')}
-            title="Export the full research snapshot — analysis + Claude discussions — as a printable PDF">
-            <FileDown className="h-4 w-4" />
+            className="px-2.5" ariaLabel="Export report as PDF" disabled={exporting !== null}
+            onClick={() => { void exportReport('html') }}
+            title={exportError ? `Export failed: ${exportError}`
+              : 'Export the full research snapshot — analysis + Claude discussions — as a printable PDF'}>
+            <FileDown className={cn('h-4 w-4', exporting === 'html' && 'animate-pulse')} />
             <span className="hidden @6xl:inline">Export</span>
           </Button>
-          <Button onClick={onRefresh} disabled={refreshing} className="px-2.5"
+          <Button
+            className="px-2.5" ariaLabel="Download report as Markdown" disabled={exporting !== null}
+            onClick={() => { void exportReport('md') }}
+            title={exportError ? `Export failed: ${exportError}`
+              : 'Download the same report as a Markdown (.md) file — text tables and whole links, '
+                + 'for uploading to Claude. Exported within 10 minutes of the PDF, it is the same '
+                + 'run: same data, same figures.'}>
+            <FileText className={cn('h-4 w-4', exporting === 'md' && 'animate-pulse')} />
+            <span className="hidden @6xl:inline">.md</span>
+          </Button>
+          <Button onClick={() => { runRef.current = null; onRefresh() }} disabled={refreshing} className="px-2.5"
             title="Force-refresh all sections" ariaLabel="Refresh all sections">
             <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
             <span className="hidden @6xl:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
@@ -188,10 +241,20 @@ export function SnapshotHeader({ a, onRefresh, refreshing, onAskClaude, watched,
         {a.move && (
           <Stat tip={glossary.move_z}
             label={pb?.move_word && pb.move_word !== 'today' ? `move · ${pb.move_word}` : "today's move"}>
-            <Badge tone={a.move.outside_band ? 'warn' : 'neutral'} className="tnum">
+            <Badge tone={a.move.outside_band || a.move.band_position === 'edge' ? 'warn' : 'neutral'} className="tnum">
               {a.move.z >= 0 ? '+' : ''}{a.move.z.toFixed(2)}σ
-              {a.move.outside_band && ' · outside band'}
+              {a.move.band_position === 'edge' ? ' · at the band edge'
+                : a.move.outside_band ? ' · outside band' : ''}
             </Badge>
+            {/* the band this move is judged against — set at the prior close,
+                not the next session's band shown beside it */}
+            {a.move.band_low != null && a.move.band_high != null && (
+              <span className="ml-1.5 text-xs text-muted tnum">
+                vs {fmtMoney(a.move.band_low)} – {fmtMoney(a.move.band_high)}
+                {a.move.band_half_width_pct != null && ` (±${a.move.band_half_width_pct.toFixed(2)}%)`}
+                {pb?.prior_date ? `, set at the ${pb.prior_date} close` : ''}
+              </span>
+            )}
           </Stat>
         )}
 

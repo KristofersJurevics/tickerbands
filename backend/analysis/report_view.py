@@ -25,7 +25,7 @@ import re
 from typing import Any
 
 from analysis import market_clock as mc
-from analysis import options_iv, research_quality
+from analysis import options_iv, research_quality, vol_bands
 from analysis.fundamentals_ttm import DIVERGENCE_LIMIT
 from analysis.news_relevance import MIN_HEADLINES_FOR_SENTIMENT, MIN_TAGGED_SOCIAL, signed
 
@@ -548,14 +548,18 @@ def build(inp: dict[str, Any]) -> dict[str, Any]:
     mv = inp.get("move") or {}
     sig_txt = "—"
     if mv.get("z") is not None:
-        sig_txt = (f"{signed(mv['z'], 2, 'σ')} · {'outside' if mv.get('outside_band') else 'inside'}"
-                   f" the 80% band ({session_label})")
+        sig_txt = vol_bands.band_statement(mv, b.get("prior_date"), session_label)
     add(_field("day_move_sigma", "Move in σ", mv.get("z"), sig_txt,
                "TickerBands (realized vol)", b.get("session_date"),
                f"σ = 20-day realized vol through {b.get('prior_date')} (the band that "
                "applied to that session)",
-               "move % ÷ daily σ; outside the band when |z| ≥ 1.28",
-               outside_band=mv.get("outside_band"), daily_sigma_pct=mv.get("daily_sigma_pct")))
+               "move % ÷ daily σ; outside the band when |z| ≥ 1.28; within 0.05σ of 1.28 "
+               "reads \"at the edge\". The band is the one set at the prior close "
+               "(prior close × (1 ± 1.28σ)), not the next session's band",
+               outside_band=mv.get("outside_band"), daily_sigma_pct=mv.get("daily_sigma_pct"),
+               band_position=mv.get("band_position"), band_low=mv.get("band_low"),
+               band_high=mv.get("band_high"),
+               band_half_width_pct=mv.get("band_half_width_pct")))
 
     band = inp.get("band") or {}
     band_label = ("80% expected range (rest of today's session)"

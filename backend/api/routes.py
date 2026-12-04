@@ -6,8 +6,11 @@ here: if a handler grows an `if` about *finance*, it's in the wrong file.
 """
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import json
+import secrets
+import threading
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
@@ -42,15 +45,24 @@ def get_analysis(symbol: str, refresh: bool = Query(False)):
         raise HTTPException(502, f"{e.reason}: {e.detail}")
 
 
-@router.get("/analysis/{symbol}/report")
-def get_report(symbol: str):
-    """Print-designed research snapshot: full analysis + this ticker's Claude
-    discussions + recorded decisions, as self-contained HTML that auto-opens
-    the print dialog (⌘P → Save as PDF)."""
-    from fastapi.responses import HTMLResponse
-    from analysis.screener import decisions_review
-    from api.report import build_report_html
+# ─── the report: one run, two formats ──────────────────────────────────────────
+# A run is one bundle — the analysis payload, this ticker's discussions and
+# decisions, and the time it was made. The printable HTML (→ PDF) and the
+# Markdown file are two renderings of the same run, so a figure cannot differ
+# between them. Runs live in memory only (the last REPORT_RUNS_KEPT; gone on
+# restart): a report holds account figures, and nothing new is written to disk.
 
+REPORT_RUNS_KEPT = 30
+_REPORT_RUNS: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+_REPORT_RUNS_LOCK = threading.Lock()
+_RUN_GONE = ("This report run is no longer stored (the app keeps the last few and forgets "
+             "them on restart) — export again.")
+
+
+def _new_report_run(symbol: str) -> dict:
+    """Fetch everything once and store it as a run."""
+    from analysis.screener import decisions_review
+    from api.report_md import file_stem
     from cache.store import put as cache_put
 
     symbol = symbol.strip().lstrip("$")           # "$nvda", as tickers are written in chat
@@ -79,7 +91,70 @@ def get_report(symbol: str):
     cache_put(f"report_last:{symbol.upper()}",
               {"date": dt.date.today().isoformat(),
                "ts": dt.datetime.now().isoformat(timespec="seconds")})
-    return HTMLResponse(build_report_html(analysis, discussions, decisions))
+    generated = dt.datetime.now().astimezone()     # local time, with its UTC offset
+    sym = analysis["symbol"]
+    run = {"run": f"{sym}-{generated.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}",
+           "symbol": sym, "generated": generated, "name": file_stem(sym, generated),
+           "analysis": analysis, "discussions": discussions, "decisions": decisions}
+    with _REPORT_RUNS_LOCK:
+        _REPORT_RUNS[run["run"]] = run
+        while len(_REPORT_RUNS) > REPORT_RUNS_KEPT:
+            _REPORT_RUNS.popitem(last=False)
+    return run
+
+
+def _stored_report_run(symbol: str, run_id: str) -> dict | None:
+    with _REPORT_RUNS_LOCK:
+        run = _REPORT_RUNS.get(run_id)
+    if run and run["symbol"] == symbol.strip().lstrip("$").upper():
+        return run
+    return None
+
+
+def _report_run(symbol: str, run_id: str | None) -> dict:
+    """The stored run asked for, or a new one when none is named."""
+    if not run_id:
+        return _new_report_run(symbol)
+    run = _stored_report_run(symbol, run_id)
+    if run is None:
+        raise HTTPException(404, _RUN_GONE)
+    return run
+
+
+@router.post("/analysis/{symbol}/report-run")
+def post_report_run(symbol: str, reuse: str | None = Query(None)):
+    """Make a report run (or hand back `reuse` when it is still stored) —
+    then open /report?run=… and /report.md?run=… for the two formats."""
+    run = (_stored_report_run(symbol, reuse) if reuse else None) or _new_report_run(symbol)
+    return {"run": run["run"], "name": run["name"],
+            "generated": run["generated"].isoformat(timespec="seconds")}
+
+
+@router.get("/analysis/{symbol}/report")
+def get_report(symbol: str, run: str | None = Query(None)):
+    """Print-designed research snapshot: full analysis + this ticker's Claude
+    discussions + recorded decisions, as self-contained HTML that auto-opens
+    the print dialog (⌘P → Save as PDF). `?run=` renders a stored run instead
+    of fetching again."""
+    from api.report import build_report_html
+    r = _report_run(symbol, run)
+    return HTMLResponse(build_report_html(r["analysis"], r["discussions"], r["decisions"],
+                                          generated=r["generated"], run_id=r["run"]))
+
+
+@router.get("/analysis/{symbol}/report.md")
+def get_report_md(symbol: str, run: str | None = Query(None)):
+    """The same report as a Markdown file (api/report_md.py): front matter,
+    real tables, whole URLs. `?run=` gives the file for a stored run — the
+    one a PDF was made from — so the two carry the same figures."""
+    from fastapi.responses import Response
+    from api.report_md import build_report_md
+    r = _report_run(symbol, run)
+    body = build_report_md(r["analysis"], r["discussions"], r["decisions"],
+                           generated=r["generated"], run_id=r["run"])
+    return Response(body, media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{r["name"]}.md"',
+                             "Cache-Control": "no-store"})
 
 
 @router.get("/analysis/{symbol}/prompt")

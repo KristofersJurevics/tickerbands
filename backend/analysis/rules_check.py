@@ -338,13 +338,48 @@ def _cooling(doc: dict, ctx: dict, now: dt.datetime) -> dict[str, Any]:
             "soft": soft, "notes": notes, "hours": hours}
 
 
+SINGLE_STOCK_KINDS = ("conviction", "undecided", "exit")
+FUND_KINDS = ("core_fund", "fund", "cash", "cash_fund")
+# broker instrument types that are a single company's shares / that are not
+_STOCK_TYPES = ("EQUITY",)
+_FUND_TYPES = ("COLLECTIVE_INVESTMENT", "ETF", "MUTUAL_FUND", "FIXED_INCOME",
+               "CASH_EQUIVALENT", "INDEX")
+
+
+def purchase_class(sym: str, doc: dict, tx_type: str | None,
+                   pos_type: str | None) -> tuple[bool, str]:
+    """Does a buy of `sym` use the month's purchase → (counts, why).
+    The exempt list first; then the scope ("all" counts everything else);
+    for single stocks the user's own entry decides (kind), then the broker's
+    instrument type on the transaction, then on the position; a type nobody
+    states counts — the rule is not loosened by a gap in the data."""
+    lim = doc["limits"]
+    if sym in (lim.get("purchase_limit_exempt") or []):
+        return False, "on your exempt list"
+    if (lim.get("purchase_limit_scope") or "single_stocks") == "all":
+        return True, ""
+    kind = str((_holding(doc, sym) or {}).get("kind") or "").strip().lower()
+    if kind in FUND_KINDS:
+        return False, "a core fund in your rules" if kind == "core_fund" else "a fund in your rules"
+    if kind in SINGLE_STOCK_KINDS:
+        return True, ""
+    typ = str(tx_type or pos_type or "").upper()
+    if typ in _FUND_TYPES:
+        return False, "a fund"
+    if typ in _STOCK_TYPES:
+        return True, ""
+    return True, "type not known — counted"
+
+
 def _purchases(doc: dict, ctx: dict, now: dt.datetime) -> dict[str, Any]:
     tx = ctx.get("transactions")
     if tx is None:
         return {"missing": ctx.get("transactions_missing") or "transactions not available"}
     month = now.strftime("%Y-%m")
     divs = _dividends_by_day(tx)
-    seen, buys, reinvested = set(), [], []
+    pos_types = {s: p.get("asset_type") for s, p in merge_positions(
+        (ctx.get("account") or {}).get("positions")).items()}
+    seen, buys, reinvested, skipped = set(), [], [], []
     for t in sorted(tx, key=lambda t: str(t.get("date") or "")):
         if t.get("type") != "buy" or str(t.get("date") or "")[:7] != month:
             continue
@@ -352,12 +387,19 @@ def _purchases(doc: dict, ctx: dict, now: dt.datetime) -> dict[str, Any]:
         if is_reinvestment(t, divs):        # a dividend reinvestment is not a purchase decision
             reinvested.append({"date": k[0], "symbol": k[1]})
             continue
-        if k not in seen:
-            seen.add(k)
-            buys.append({"date": k[0], "symbol": k[1]})
+        if k in seen:
+            continue
+        seen.add(k)
+        counts, why = purchase_class(k[1], doc, t.get("asset_type"), pos_types.get(k[1]))
+        entry = {"date": k[0], "symbol": k[1], "asset_type": t.get("asset_type")
+                 or pos_types.get(k[1]), **({"note": why} if why else {})}
+        (buys if counts else skipped).append(entry)
     mx = int(doc["limits"]["max_new_purchases_per_month"])
+    scope = doc["limits"].get("purchase_limit_scope")
     return {"missing": None, "buys": buys, "max": mx, "used": len(buys) >= mx,
-            "month": month, "from": ctx.get("transactions_from"), "reinvested": reinvested}
+            "month": month, "from": ctx.get("transactions_from"), "reinvested": reinvested,
+            "skipped": skipped, "scope": scope or "single_stocks", "scope_assumed": scope is None,
+            "exempt": list(doc["limits"].get("purchase_limit_exempt") or [])}
 
 
 # ─── rows ──────────────────────────────────────────────────────────────────────
@@ -580,7 +622,7 @@ def _room_row(ra: dict) -> dict:
     cands = " · ".join(f"{c['label']} {_money0(c['amount_usd'])}" for c in ra["candidates"])
     detail = f"smallest of: {cands}" + (f"; {notes}" if notes else "")
     # no price (an entry not held, on the overview) → dollars only, no share count
-    result = (f"{_money0(ra['amount_usd'])} ({ra['shares']} shares at {_money(ra['price'])})"
+    result = (f"{_money0(ra['amount_usd'])} ({ra['shares']} share{'' if ra['shares'] == 1 else 's'} at {_money(ra['price'])})"
               if ra.get("shares") is not None and ra.get("price") else
               _money0(ra["amount_usd"]))
     return _row("room_to_add", result,
@@ -629,23 +671,42 @@ def _cooling_row(c: dict, lim: dict) -> dict:
 
 def _purchase_row(p: dict, lim: dict) -> dict:
     mx = int(lim["max_new_purchases_per_month"])
-    rule = f"At most {mx} new purchase{'s' if mx != 1 else ''} a month"
+    all_scope = (lim.get("purchase_limit_scope") or "single_stocks") == "all"
+    what = "new purchase" if all_scope else "new single-stock purchase"
+    rule = f"At most {mx} {what}{'s' if mx != 1 else ''} a month"
     if p.get("missing"):
         return _unknown("purchase_this_month", f"{p['missing']} ({OTHER_ACCOUNTS})", rule)
-    extra = [OTHER_ACCOUNTS, "a buy that opened or added to any position counts "
-             "(New York calendar month)"]
+    if p["scope"] == "all":
+        scope_txt = "scope: every purchase counts, funds included"
+    elif p["scope_assumed"]:
+        scope_txt = ("assumed: single stocks only (funds and cash funds do not count) — "
+                     "no scope is set on the Rules page")
+    else:
+        scope_txt = "scope: single stocks only (funds and cash funds do not count)"
+    extra = [scope_txt]
+    if p.get("skipped"):
+        extra.append("not counted: " + ", ".join(
+            f"{b['date']} ({b['symbol']}, {b.get('note') or 'not a single stock'})"
+            for b in p["skipped"]))
+    unknown = [b["symbol"] for b in p["buys"] if "not known" in (b.get("note") or "")]
+    if unknown:
+        extra.append(f"{', '.join(dict.fromkeys(unknown))}: type not known — counted")
+    extra += [OTHER_ACCOUNTS, "a buy that opened or added to a position counts "
+              "(New York calendar month)"]
     if p.get("from") and str(p["from"])[:7] >= p["month"]:
         extra.append(f"transactions available from {p['from']}")
     rein = p.get("reinvested") or []
     if rein:
         extra.append("dividend reinvestments do not count: "
                      + ", ".join(f"{b['date']} ({b['symbol']})" for b in rein))
-    inputs = {"buys": p["buys"], "max": mx, "month": p["month"], "reinvested": rein}
+    inputs = {"buys": p["buys"], "max": mx, "month": p["month"], "reinvested": rein,
+              "skipped": p.get("skipped") or [], "scope": p["scope"],
+              "scope_assumed": p["scope_assumed"], "exempt": p.get("exempt") or []}
     if p["used"]:
         txt = ", ".join(f"{b['date']} ({b['symbol']})" for b in p["buys"]) or "—"
         return _row("purchase_this_month", f"Used on {txt}", "blocked", "; ".join(extra),
                     value=len(p["buys"]), inputs=inputs, rule=rule)
-    return _row("purchase_this_month", "Available", "ok",
+    return _row("purchase_this_month", "Available",  "ok",
                 "; ".join([f"{len(p['buys'])} of {mx} used this month"] + extra),
                 value=len(p["buys"]), inputs=inputs, rule=rule)
 

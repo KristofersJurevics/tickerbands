@@ -17,7 +17,8 @@ File `~/.tickerbands/rules.json` (`config.RULES_PATH`; env `TICKERBANDS_RULES_PA
     "cash_floor_usd": 3000, "max_new_purchase_pct": 3, "max_new_purchases_per_month": 1,
     "cooling_off_hours_after_news": 48, "borrowing_allowed": false,
     "harvest_loss_min_usd": 2000, "harvest_loss_min_pct": 5, "wash_sale_days_each_side": 30,
-    "review_max_days": 90, "benchmark": "SPY", "scoreboard_start": null
+    "review_max_days": 90, "benchmark": "SPY", "scoreboard_start": null,
+    "purchase_limit_scope": null, "purchase_limit_exempt": []
   },
   "enabled": {"written_reason": true, "status": true, "review": true, "position_size": true,
               "group_size": true, "room_to_add": true, "cooling_off": true,
@@ -128,3 +129,11 @@ Read from a real account's transactions; each has a test in `backend/tests/test_
 - **Moves inside the account**: shares out and the same shares back in on one day, and `JOURNAL` rows of −x and +x on one day, are not flows.
 - **Cooling-off**: a ≥2σ stock-specific session, a results release or a red-flag filing blocks room to add. Regulatory headlines alone show as attention and do not block — the app cannot tell what a trade reacts to.
 - **Scoreboard starting value**: stored account values the feed froze on (the same total to the cent on three trading days) are dropped, with everything between their first and last sighting. Within the nearest day the last reading is used.
+
+## Changes from the 2026-12-03 report review
+
+Tests: `backend/tests/test_rules_dec_fixes.py`.
+
+- **What the monthly purchase limit counts.** `limits.purchase_limit_scope`: `"single_stocks"` | `"all"` | `null`. `null` (not set) is read as single stocks and the Purchase row says so ("assumed: single stocks only"). `limits.purchase_limit_exempt`: symbols that never use the month's purchase, in either scope. Under single stocks a buy counts when the symbol's rules entry has `kind` conviction, undecided or exit; does not count when the entry is a `core_fund` (or `fund`, `cash`, `cash_fund`); with no entry, the broker's instrument type decides (the transaction's, else the position's): `EQUITY` counts, a fund type does not; a type nobody states counts and is listed as "type not known — counted". Buys that did not count are listed in the row's detail with the reason.
+- **The verdict's owner line follows the Rules check** (`analysis/rules_verdict.py`, `research_quality.owner_line`). For an attractive verdict on a holding: any blocking row → "You own it: adds blocked — <each blocking row>"; every check passes → "You own it: room to add — <dollars (shares at price)>"; room unknown → "adds not checked against your rules — <why>"; no rules file → "room to add by the verdict — no rules set to check it against". Not owned and blocked → "candidate to buy — your rules block a buy: …". Other verdicts are unchanged. The Watchlist uses the overview's per-holding room (cooling-off is checked on the ticker's page).
+- **The user's falsifier number beside the note's.** When an `upgrade_if`, `downgrade_if` or proposed trigger concerns the same event as a falsifier that carries one number and uses another number, the line is shown with ` [your falsifier (id): below 20% · app's downgrade line: below 16%]` appended. Pairing: the line names the falsifier id, or one of its clauses shares the falsifier's words (and its year, when it names one) and has a number in the same unit. The note's own text is never removed. `claude_stance.threshold_conflicts` lists the pairs. The research prompt now tells the session to use the falsifier's number and id, or give both labelled.

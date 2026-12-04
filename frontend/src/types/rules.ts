@@ -20,6 +20,10 @@ export interface RuleLimits {
   review_max_days: number
   benchmark: string
   scoreboard_start: string | null
+  /** What the monthly purchase limit counts; null = not set (read as single stocks). */
+  purchase_limit_scope: 'single_stocks' | 'all' | null
+  /** Symbols that never use the month's purchase (a cash or T-bill fund). */
+  purchase_limit_exempt: string[]
 }
 
 export type RuleCheckKey =

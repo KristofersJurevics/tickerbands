@@ -33,7 +33,13 @@ DEFAULT_LIMITS: dict[str, Any] = {
     "cooling_off_hours_after_news": 48, "borrowing_allowed": False,
     "harvest_loss_min_usd": 2000, "harvest_loss_min_pct": 5, "wash_sale_days_each_side": 30,
     "review_max_days": 90, "benchmark": "SPY", "scoreboard_start": None,
+    # what the monthly purchase limit counts: "single_stocks" | "all";
+    # None = not set, read as single stocks and shown as assumed
+    "purchase_limit_scope": None,
+    # symbols that never use the month's purchase (a cash or T-bill fund)
+    "purchase_limit_exempt": [],
 }
+PURCHASE_SCOPES = ("single_stocks", "all")
 CHECK_KEYS = ("written_reason", "status", "review", "position_size", "group_size",
               "room_to_add", "cooling_off", "purchase_this_month", "tax",
               "falsifier_watch", "scoreboard")
@@ -173,6 +179,11 @@ def upgrade(doc: Any, seq_seed: dict[str, int] | None = None
     out["updated"] = updated
     lim = doc.get("limits")
     out["limits"] = {**DEFAULT_LIMITS, **(lim if isinstance(lim, dict) else {})}
+    ex = out["limits"].get("purchase_limit_exempt")
+    if isinstance(ex, list):
+        out["limits"]["purchase_limit_exempt"] = [norm_symbol(x) for x in ex if norm_symbol(x)]
+    elif ex is None:
+        out["limits"]["purchase_limit_exempt"] = []
     en = doc.get("enabled")
     out["enabled"] = {**DEFAULT_ENABLED, **(en if isinstance(en, dict) else {})}
     g = doc.get("groups")
@@ -248,6 +259,13 @@ def validate(doc: dict) -> list[str]:
     b = lim.get("benchmark")
     if not isinstance(b, str) or not b.strip():
         errs.append("limits.benchmark must be a ticker symbol")
+    sc = lim.get("purchase_limit_scope")
+    if sc is not None and sc not in PURCHASE_SCOPES:
+        errs.append("limits.purchase_limit_scope must be \"single_stocks\", \"all\" or null "
+                    f"(got {sc!r})")
+    ex = lim.get("purchase_limit_exempt")
+    if not isinstance(ex, list) or not all(isinstance(x, str) and x.strip() for x in ex):
+        errs.append(f"limits.purchase_limit_exempt must be a list of ticker symbols (got {ex!r})")
     ss = lim.get("scoreboard_start")
     if ss is not None and not _is_date(ss):
         errs.append(f"limits.scoreboard_start must be a date (YYYY-MM-DD) or null (got {ss!r})")

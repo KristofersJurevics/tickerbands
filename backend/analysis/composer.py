@@ -22,12 +22,13 @@ import hashlib
 import math
 import json
 import os
+import re
 from typing import Any, Callable  # noqa: F401
 
 import config
 from analysis import (earnings_moves, fundamentals_ttm, market_clock, news_lex,
                       news_relevance, options_iv, price_basis, report_view,
-                      research_quality, rules_check, rules_scoreboard, rules_store,
+                      research_quality, rules_check, rules_scoreboard, rules_store, rules_verdict,
                       setup_score, statements, value_lens, vol_bands)
 import time
 
@@ -813,6 +814,9 @@ def _band_coverage(symbol: str) -> dict | None:
             "note": "ticker not in the backtest basket; overall figure shown"}
 
 
+_RULES_LABEL = re.compile(r" \[your falsifier[^\]]*\]$")
+
+
 def _context_hash(payload: dict) -> str:
     """Stable fingerprint of the analysis a discussion refers to. Volatile
     bookkeeping excluded so the hash tracks *content*: generated_ts (clock),
@@ -829,6 +833,17 @@ def _context_hash(payload: dict) -> str:
     if isinstance(slim.get("price_basis"), dict):
         slim["price_basis"] = {k: v for k, v in slim["price_basis"].items()
                                if k != "generated_ny"}
+    if isinstance(slim.get("claude_stance"), dict):
+        # what the user's rules add to the shown stance (owner line, the
+        # labels beside its thresholds) is not content of the analysis
+        cs = {k: v for k, v in slim["claude_stance"].items()
+              if k not in ("rules_add", "threshold_conflicts", "owner_line")}
+        if isinstance(cs.get("research_meta"), dict):
+            cs["research_meta"] = {
+                k: ([_RULES_LABEL.sub("", x) if isinstance(x, str) else x for x in v]
+                    if k in rules_verdict.LINE_WORD and isinstance(v, list) else v)
+                for k, v in cs["research_meta"].items()}
+        slim["claude_stance"] = cs
     canon = json.dumps(slim, sort_keys=True, separators=(",", ":"), default=str)
     return "sha256:" + hashlib.sha256(canon.encode()).hexdigest()[:16]
 
@@ -1137,11 +1152,24 @@ def analyze(symbol: str, force: bool = False, now: dt.datetime | None = None,
     # label (docs/VERDICT_SPEC.md §9) for the shown stance and news check
     note_status = {n.get("id"): s for n, s in zip(
         notes, research_quality.prior_note_status(notes, move, basis, big_sessions))}
+    reg_hits = news_relevance.regulatory_scan(headlines_view["all_relevant"], nwin["from"])
+    # ── the user's own rules (docs/RULES_SPEC.md §3) — the "for you" part;
+    # nothing here feeds the verdict, the Setup Score or any signal. Built
+    # before the verdict's reader-facing lines so those agree with it ─────
+    rules_chk = _rules_check_for(
+        symbol, basis, sections["position"], bars, big_sessions, filings, reg_hits,
+        notes, [note_status.get(n.get("id")) or {} for n in notes],
+        force or fresh_core, now_ny)
     if claude_stance:
         st = note_status.get(claude_stance.get("id")) or {}
         claude_stance["status"] = st.get("status")
         claude_stance["status_reason"] = st.get("reason") or None
         claude_stance["trust"] = research_quality.trust(st.get("status"))
+        # what an add may say (the owner line), and the user's falsifier
+        # numbers beside the note's own thresholds (analysis/rules_verdict.py)
+        claude_stance["rules_add"] = rules_verdict.rules_add(rules_chk)
+        rules_verdict.apply_to_stance(
+            claude_stance, (_my_rules_excerpt(symbol) or {}).get("holding"))
         # the verdict (prompt v6) beside the legacy stance; "earlier" format
         # for a note from before v6
         claude_stance.update(research_quality.verdict_fields(claude_stance))
@@ -1154,7 +1182,6 @@ def analyze(symbol: str, force: bool = False, now: dt.datetime | None = None,
         # the trust label of the note the news check comes from (spec §9)
         claude_news["trust"] = research_quality.trust(
             (note_status.get(news_row.get("id")) or {}).get("status"))
-    reg_hits = news_relevance.regulatory_scan(headlines_view["all_relevant"], nwin["from"])
     # only the issuer's own reports (8-K, 10-Q, NT…) can be a move's cause —
     # not a Form 4 / 144, a 13G or a fund trust's 497
     cause = news_relevance.move_cause(headlines_view["all_relevant"],
@@ -1212,12 +1239,6 @@ def analyze(symbol: str, force: bool = False, now: dt.datetime | None = None,
             cs_f = rv_view["fields"].get("claude_stance")
             if cs_f is not None:
                 cs_f["warnings"] = list(cs_f.get("warnings") or []) + vflags
-    # ── the user's own rules (docs/RULES_SPEC.md §3) — the "for you" part;
-    # nothing here feeds the verdict, the Setup Score or any signal ─────────
-    rules_chk = _rules_check_for(
-        symbol, basis, sections["position"], bars, big_sessions, filings, reg_hits,
-        notes, [note_status.get(n.get("id")) or {} for n in notes],
-        force or fresh_core, now_ny)
     report_view.add_my_rules_fields(rv_view, rules_chk)
     payload: dict[str, Any] = {
         "symbol": symbol,

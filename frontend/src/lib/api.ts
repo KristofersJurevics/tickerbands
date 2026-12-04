@@ -31,6 +31,19 @@ function readableDetail(detail: unknown): string | null {
   return null
 }
 
+export interface ReportRun {
+  run: string
+  /** file stem both formats share, e.g. TickerBands_ZZAA_2026-12-03_2104 */
+  name: string
+  /** local time with its UTC offset */
+  generated: string
+}
+
+/** The two renderings of a report run. */
+export const reportUrl = (symbol: string, run: string, format: 'html' | 'md') =>
+  `/api/analysis/${encodeURIComponent(symbol)}/report${format === 'md' ? '.md' : ''}?run=${
+    encodeURIComponent(run)}`
+
 class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -69,6 +82,12 @@ export const api = {
     req<Analysis>(`/api/analysis/${encodeURIComponent(symbol)}${refresh ? '?refresh=true' : ''}`),
   prompt: (symbol: string) =>
     req<{ prompt: string; context_hash: string }>(`/api/analysis/${encodeURIComponent(symbol)}/prompt`),
+  /** One report run = one stored bundle; the PDF page and the .md file both
+   *  render it, so their figures cannot differ. `reuse` hands back that run
+   *  when the server still has it, else a new one is made. */
+  reportRun: (symbol: string, reuse?: string | null) =>
+    req<ReportRun>(`/api/analysis/${encodeURIComponent(symbol)}/report-run${
+      reuse ? `?reuse=${encodeURIComponent(reuse)}` : ''}`, { method: 'POST' }),
   sync: () => req<{ ok: boolean; invalidated: number }>(`/api/sync`, { method: 'POST' }),
   search: (q: string) => req<SearchResult[]>(`/api/search?q=${encodeURIComponent(q)}`),
   portfolio: (refresh = false) =>

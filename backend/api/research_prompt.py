@@ -110,6 +110,7 @@ import config
 from analysis import market_clock as mc
 from analysis import research_quality
 from analysis import news_relevance
+from analysis import vol_bands
 from analysis.news_relevance import BIG_MOVE_SIGMA, signed
 from analysis.report_view import big_money
 from discussions_svc.parser import list_discussions
@@ -678,6 +679,15 @@ def _rules_lines(sym: str, R: dict, held: bool) -> list[str]:
         v = _limit_val(lim.get(k))
         if v:
             words.append(w.format(v))
+            if k == "max_new_purchases_per_month":
+                # what the monthly limit counts (the Purchase row applies it)
+                scope = lim.get("purchase_limit_scope")
+                words[-1] += (" (every purchase counts)" if scope == "all" else
+                              " (single stocks only; funds and cash funds do not count"
+                              + ("" if scope else " — assumed, no scope set") + ")")
+                ex = [str(x) for x in lim.get("purchase_limit_exempt") or []]
+                if ex:
+                    words[-1] += f", exempt: {' '.join(ex)}"
     if lim.get("borrowing_allowed") is False:
         words.append("no borrowing")
     if words:
@@ -907,9 +917,9 @@ def _data_blocks(a: dict, keep: set[str] | None = None,
     if dm:
         line = f"- Day move: {dm['display']}"
         if sg and mv.get("z") is not None:
-            line += (f"; {signed(mv['z'], 2, 'σ')}, "
-                     f"{'outside' if mv.get('outside_band') else 'inside'} "
-                     f"the 80% band ({sg.get('basis')})")
+            edges = vol_bands.band_edges(mv, basis.get("prior_date"))
+            line += (f"; {signed(mv['z'], 2, 'σ')}, {vol_bands.band_words(mv)} "
+                     f"the 80% band{' ' + edges if edges else ''} ({sg.get('basis')})")
         snap.append(line + tail(dm))
     else:
         row("day_move")
@@ -1774,6 +1784,10 @@ def rules_step_e(R: dict) -> str:
         "or when the month's purchase is used: suggest none then, and name the blocking "
         "rule as its Rules check row gives it. Take these from the computed rows and room "
         "to add, not from your own arithmetic; a row marked unknown stays unknown.",
+        "Where an `upgrade_if`, a `downgrade_if` or a proposed trigger concerns the same "
+        "event as a falsifier that carries a number, use the falsifier's number and name "
+        "its id. If your research supports a different line for the verdict, give both, "
+        "labelled: \"your falsifier (id): below 20% · app's downgrade line: below 16%\".",
         "Purchase price and unrealized gain or loss appear only for tax (the Tax row: a "
         "tax-loss candidate, a wash-sale date), not as a reason to hold, add or sell.",
         "You read these rules and do not change them: a status change or an override is "

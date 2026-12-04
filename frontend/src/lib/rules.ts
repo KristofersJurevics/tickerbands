@@ -14,6 +14,7 @@ export const DEFAULT_LIMITS: RuleLimits = {
   cooling_off_hours_after_news: 48, borrowing_allowed: false,
   harvest_loss_min_usd: 2000, harvest_loss_min_pct: 5, wash_sale_days_each_side: 30,
   review_max_days: 90, benchmark: 'SPY', scoreboard_start: null,
+  purchase_limit_scope: null, purchase_limit_exempt: [],
 }
 
 export const CHECK_KEYS: RuleCheckKey[] = [
@@ -26,8 +27,12 @@ export const DEFAULT_ENABLED: RulesEnabled = Object.fromEntries(
 
 // ─── plain labels ──────────────────────────────────────────────────────────
 
-type LimitKind = 'pct' | 'usd' | 'int' | 'num' | 'bool' | 'ticker' | 'date'
-export interface LimitMeta { key: keyof RuleLimits; label: string; unit: string; kind: LimitKind; help: string; step?: number }
+type LimitKind = 'pct' | 'usd' | 'int' | 'num' | 'bool' | 'ticker' | 'date' | 'choice' | 'tickers'
+export interface LimitMeta {
+  key: keyof RuleLimits; label: string; unit: string; kind: LimitKind; help: string; step?: number
+  /** kind "choice": [stored value ('' = not set), label] */
+  options?: [string, string][]
+}
 
 export const LIMIT_META: LimitMeta[] = [
   { key: 'single_stock_cap_pct', label: 'Single stock cap', unit: '% of account', kind: 'pct', help: 'The largest share of the account one stock may be.' },
@@ -35,7 +40,12 @@ export const LIMIT_META: LimitMeta[] = [
   { key: 'at_limit_tolerance_pct', label: '“At the limit” margin', unit: 'points', kind: 'num', step: 0.05, help: 'How close to a cap counts as at the limit, which blocks adding.' },
   { key: 'cash_floor_usd', label: 'Cash floor', unit: '$', kind: 'usd', step: 100, help: 'Cash you always keep; room to add never dips below it.' },
   { key: 'max_new_purchase_pct', label: 'Largest new purchase', unit: '% of account', kind: 'pct', step: 0.5, help: 'The most one purchase may be, as a share of the account.' },
-  { key: 'max_new_purchases_per_month', label: 'Purchases per month', unit: 'per month', kind: 'int', help: 'How many buys a calendar month allows.' },
+  { key: 'max_new_purchases_per_month', label: 'Purchases per month', unit: 'per month', kind: 'int', help: 'How many buys a calendar month allows (see what counts, below).' },
+  { key: 'purchase_limit_scope', label: 'What the monthly limit counts', unit: '', kind: 'choice',
+    options: [['', 'Not set (single stocks only, shown as assumed)'], ['single_stocks', 'Single stocks only'], ['all', 'Every purchase, funds included']],
+    help: 'Single stocks only: buying a fund or a cash fund does not use the month’s purchase.' },
+  { key: 'purchase_limit_exempt', label: 'Never counted', unit: 'tickers', kind: 'tickers',
+    help: 'Symbols that never use the month’s purchase, for example a T-bill fund you park cash in. Separate with spaces or commas.' },
   { key: 'cooling_off_hours_after_news', label: 'Cooling-off wait', unit: 'hours', kind: 'int', help: 'Wait after a big move or news before trading on it.' },
   { key: 'borrowing_allowed', label: 'Borrowing allowed', unit: '', kind: 'bool', help: 'Whether buying with borrowed money (margin) is allowed.' },
   { key: 'harvest_loss_min_usd', label: 'Tax-loss flag (dollars)', unit: '$', kind: 'usd', step: 100, help: 'A loss at least this large is flagged as a tax-loss sale candidate.' },

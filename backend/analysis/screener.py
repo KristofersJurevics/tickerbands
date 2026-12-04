@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 import config
 from analysis import (market_clock, news_relevance, options_iv, price_basis,
-                      research_quality, vol_bands)
+                      research_quality, rules_check, rules_store, rules_verdict, vol_bands)
 from analysis.report_view import SHARE_CLASSES
 from cache.store import _get_row, get_or_fetch
 from db import connect
@@ -66,6 +66,30 @@ def held_symbols() -> set[str] | None:
         return None
     return {str(p.get("symbol") or "").upper()
             for p in (row[0] or {}).get("positions") or []}
+
+
+def rules_adds() -> dict[str, dict] | None:
+    """symbol → what the user's rules let an add say (rules_verdict), for the
+    holdings in the account AS LAST CACHED — account and transactions read
+    from the cache table, never fetched here. None = no rules set (or the
+    file is unreadable); a held symbol missing from the map is "not known"
+    (open the ticker). Cooling-off is checked on the ticker's own page."""
+    try:
+        st = rules_store.load()
+        if not st["exists"] or st["error"]:
+            return None
+        acct = _get_row("portfolio:ACCOUNT")
+        tx = _get_row("transactions:ACCOUNT")
+        ctx = {"account": (acct[0] if acct else None),
+               "account_missing": None if acct else "no account read yet",
+               "transactions": ((tx[0] or {}).get("transactions") if tx else None),
+               "transactions_missing": None if tx else "transactions not read yet",
+               "transactions_from": ((tx[0] or {}).get("from") if tx else None)}
+        ov = rules_check.build_overview(st, ctx, market_clock.now_ny())
+        return {h["symbol"]: rules_verdict.rules_add_from_overview(h, True)
+                for h in ov.get("holdings") or [] if h.get("symbol")}
+    except Exception:  # noqa: BLE001 — the column degrades to "not known"
+        return {}
 
 
 def cached_dividend_events(symbol: str) -> list[dict]:
@@ -164,7 +188,7 @@ def _market_marked(bars: list[dict], divs: list[dict], basis: dict,
 
 
 def _stance_columns(conn, symbol: str, basis: dict, bars: list[dict], now,
-                    held: set[str] | None) -> dict[str, Any]:
+                    held: set[str] | None, adds: Any = "unset") -> dict[str, Any]:
     """The Claude column: stance, its date, its label, whether it was written
     for an owned name, and the warnings the analysis header would show
     (research_quality.pick_stance / stance_flags, news_relevance.research_flags).
@@ -179,6 +203,12 @@ def _stance_columns(conn, symbol: str, basis: dict, bars: list[dict], now,
         return {**_NO_STANCE, "stance_warnings": orphan}
     if held is not None:
         st["account_owned"] = symbol in held or SHARE_CLASSES.get(symbol) in held
+    if adds != "unset" and st.get("account_owned"):
+        # the owner line of an attractive verdict follows the user's rules
+        st["rules_add"] = (rules_verdict.rules_add_from_overview(None, False) if adds is None
+                           else adds.get(symbol) or {
+                               "status": "unknown", "room": None,
+                               "reasons": ["open the ticker for the check"]})
     # the v6 new-listing cap (docs/VERDICT_SPEC.md §3): stocks and banks
     # listed under a year (< 252 completed sessions), from what is cached —
     # the analysis's long history, else a short history that is the whole
@@ -239,7 +269,8 @@ def _listing_cached(symbol: str, bars: list[dict], whole_life: bool) -> dict[str
 
 
 def screen_symbol(symbol: str, providers: dict, force: bool = False,
-                  now=None, held: set[str] | None = None) -> dict[str, Any]:
+                  now=None, held: set[str] | None = None,
+                  adds: Any = "unset") -> dict[str, Any]:
     """One watchlist row. Never raises — a symbol that fails everything still
     returns a row (the UI shows dashes, not a hole in the table). `held` is
     the account's symbols when known (held_symbols)."""
@@ -299,7 +330,7 @@ def screen_symbol(symbol: str, providers: dict, force: bool = False,
         if last:
             row["last_score"], row["last_score_ts"] = last["score"], last["ts"]
         try:
-            row.update(_stance_columns(conn, symbol, basis, bars, now, held))
+            row.update(_stance_columns(conn, symbol, basis, bars, now, held, adds))
         except Exception:  # noqa: BLE001 — the column degrades, the row stays
             row.update(_NO_STANCE)
     finally:
@@ -332,10 +363,11 @@ def screen_watchlist(providers: dict, force: bool = False,
         meta = {s: meta[s] for s in only if s in meta}
 
     held = held_symbols()         # one cache read for the whole list
+    adds = rules_adds()           # the user's rules, once for the whole list
 
     def one(symbol: str) -> dict[str, Any]:
         try:
-            row = screen_symbol(symbol, providers, force, held=held)
+            row = screen_symbol(symbol, providers, force, held=held, adds=adds)
         except Exception:  # absolute backstop — a hole in the table is worse
             row = {"symbol": symbol, "price": None, "day_pct": None,
                    "band_half_pct": None, "implied_move_pct": None,

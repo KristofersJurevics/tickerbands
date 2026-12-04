@@ -15,6 +15,7 @@ import datetime as dt
 import html
 import re
 from typing import Any
+from urllib.parse import quote
 
 from analysis import news_relevance, research_quality
 
@@ -267,9 +268,15 @@ def _my_rules_html(rc: dict | None) -> str:
 
 
 def build_report_html(a: dict, discussions: list[dict],
-                      decisions: list[dict]) -> str:
+                      decisions: list[dict], generated: dt.datetime | None = None,
+                      run_id: str | None = None) -> str:
     """Compose the full report from the analysis payload + this ticker's
     discussion/decision history. Pure function — unit-testable.
+
+    `generated` / `run_id`: the report run this page belongs to (api/routes.py).
+    The Markdown export (api/report_md.py) renders the same run, so the two
+    files carry the same time, the same name and the same figures. Without
+    them the page stands alone, stamped now.
 
     Every number comes from a["report_view"] (analysis/report_view.py): one
     price basis, labeled sources, consistency-checked. Nothing here computes
@@ -282,8 +289,13 @@ def build_report_html(a: dict, discussions: list[dict],
     basis = a.get("price_basis") or {}
     score = a.get("setup_score")
     cov = a.get("band_coverage") or {}
-    now = dt.datetime.now().strftime("%B %d, %Y at %H:%M")
-    doc_name = f"TickerBands_{sym}_{dt.datetime.now().strftime('%Y-%m-%d_%H%M')}"
+    generated = generated or dt.datetime.now()
+    now = generated.strftime("%B %d, %Y at %H:%M")
+    doc_name = f"TickerBands_{sym}_{generated.strftime('%Y-%m-%d_%H%M')}"
+    run_html = f" · run {esc(run_id)}" if run_id else ""
+    md_btn = (f'<a class="printbtn mdbtn" href="/api/analysis/{quote(sym, safe="")}/report.md'
+              f'?run={quote(run_id, safe="")}" title="The same run as this page, as Markdown '
+              f'text: same data, same figures">Download .md</a>' if run_id else "")
     dm = (F.get("day_move") or {})
     chg = dm.get("value") if dm.get("status") == "ok" else None
     chg_cls = "up" if (chg or 0) > 0 else "down" if (chg or 0) < 0 else ""
@@ -512,6 +524,8 @@ def build_report_html(a: dict, discussions: list[dict],
   .printbtn {{ position:fixed; top:14px; right:14px; background:var(--accent); color:#fff;
                border:none; border-radius:8px; padding:9px 16px; font-size:13px;
                cursor:pointer; box-shadow:0 2px 8px rgb(0 0 0 / .18); }}
+  .mdbtn {{ right:196px; background:#fff; color:var(--accent); border:1px solid var(--accent);
+            text-decoration:none; }}
   @media print {{
     .printbtn {{ display:none; }}
     body {{ padding:0; max-width:none; }}
@@ -520,12 +534,13 @@ def build_report_html(a: dict, discussions: list[dict],
   }}
 </style></head><body>
 <button class="printbtn" onclick="window.print()">Print / Save as PDF</button>
+{md_btn}
 
 <div class="head">
   <div>
     <div class="brand">TICKERBANDS · RESEARCH SNAPSHOT</div>
     <h1>{esc(sym)} <span class="mut">{esc(q.get('name') or '')}</span></h1>
-    <div class="mut">Generated {esc(now)} · snapshot {esc(a.get('context_hash'))}</div>
+    <div class="mut">Generated {esc(now)}{run_html} · snapshot {esc(a.get('context_hash'))}</div>
   </div>
   <div style="text-align:right">
     <div class="price">{disp('price')}</div>

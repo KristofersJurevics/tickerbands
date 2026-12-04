@@ -557,6 +557,9 @@ def normalize_transactions(raw: list[dict] | None) -> list[dict[str, Any]]:
                     "price": float(price) if price and kind in _SHARE_KINDS else None,
                     "amount": 0.0 if typ == "RECEIVE_AND_DELIVER" and sec else net,
                     "description": desc, "_raw_type": typ,
+                    # the broker's instrument type (EQUITY, COLLECTIVE_INVESTMENT…)
+                    "asset_type": (str(inst.get("assetType")).upper()
+                                   if sec and inst.get("assetType") else None),
                     "_time": str(t.get("time") or t.get("tradeDate") or "")})
     out = [x for x in out if x["date"]]
     out.sort(key=lambda x: (x["date"], x["_time"]))

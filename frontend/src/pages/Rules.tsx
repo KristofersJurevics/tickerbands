@@ -34,7 +34,9 @@ function SoftNote({ children }: { children: ReactNode }) {
 type LimitDraft = Record<keyof RuleLimits, string | boolean>
 
 const toDraft = (l: RuleLimits): LimitDraft => Object.fromEntries(
-  LIMIT_META.map((m) => [m.key, m.kind === 'bool' ? !!l[m.key] : l[m.key] == null ? '' : String(l[m.key])]),
+  LIMIT_META.map((m) => [m.key, m.kind === 'bool' ? !!l[m.key]
+    : m.kind === 'tickers' ? (Array.isArray(l[m.key]) ? (l[m.key] as string[]).join(' ') : '')
+      : l[m.key] == null ? '' : String(l[m.key])]),
 ) as LimitDraft
 
 function parseLimits(d: LimitDraft): { limits?: RuleLimits; errors: Partial<Record<keyof RuleLimits, string>> } {
@@ -47,6 +49,15 @@ function parseLimits(d: LimitDraft): { limits?: RuleLimits; errors: Partial<Reco
     if (m.kind === 'ticker') {
       if (!/^[A-Za-z.\-]{1,10}$/.test(s)) errors[m.key] = 'Enter a ticker, e.g. SPY'
       out[m.key] = s.toUpperCase(); continue
+    }
+    if (m.kind === 'choice') {
+      if (!(m.options ?? []).some(([val]) => val === s)) errors[m.key] = 'Pick one of the options'
+      out[m.key] = s || null; continue
+    }
+    if (m.kind === 'tickers') {
+      const syms = s.split(/[\s,;]+/).filter(Boolean).map((x) => x.replace(/^\$/, '').toUpperCase())
+      if (syms.some((x) => !/^[A-Z.\-]{1,10}$/.test(x))) errors[m.key] = 'Tickers only, e.g. SGOV BIL'
+      out[m.key] = [...new Set(syms)]; continue
     }
     if (m.kind === 'date') {
       if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) errors[m.key] = 'Use a date (YYYY-MM-DD) or leave empty'
@@ -106,7 +117,8 @@ function LimitsCard({ doc }: { doc: RulesDoc }) {
                       <button type="button" className="text-accent hover:underline"
                         onClick={() => setDraft({ ...draft, [m.key]: defaults[m.key] })}
                         aria-label={`Reset ${m.label} to the default`}>
-                        reset to default ({m.kind === 'bool' ? (defaults[m.key] ? 'on' : 'off') : String(defaults[m.key]) || 'empty'})
+                        reset to default ({m.kind === 'bool' ? (defaults[m.key] ? 'on' : 'off')
+                          : m.kind === 'choice' ? 'not set' : String(defaults[m.key]) || 'empty'})
                       </button>
                     )}
                 </span>
@@ -115,6 +127,17 @@ function LimitsCard({ doc }: { doc: RulesDoc }) {
                 {m.kind === 'bool' ? (
                   <Switch id={id} label={m.label} checked={!!v}
                     onChange={(b) => setDraft({ ...draft, [m.key]: b })} />
+                ) : m.kind === 'choice' ? (
+                  <select id={id} value={String(v)} aria-describedby={`${id}-help`}
+                    onChange={(e) => setDraft({ ...draft, [m.key]: e.target.value })}
+                    className={cn(INPUT, 'w-full max-w-xs')}>
+                    {(m.options ?? []).map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+                  </select>
+                ) : m.kind === 'tickers' ? (
+                  <input id={id} type="text" value={String(v)} placeholder="SGOV BIL"
+                    aria-invalid={!!fieldErr} aria-describedby={`${id}-help`}
+                    onChange={(e) => setDraft({ ...draft, [m.key]: e.target.value })}
+                    className={cn(INPUT, 'w-full max-w-xs uppercase', fieldErr && 'border-down/60')} />
                 ) : (
                   <input id={id}
                     type={m.kind === 'date' ? 'date' : m.kind === 'ticker' ? 'text' : 'number'}

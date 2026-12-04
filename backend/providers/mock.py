@@ -426,7 +426,7 @@ def fetch_transactions(days: int = 400) -> dict[str, Any]:
         recent = 3.0 if sym == "HIMS" else 0.0
         txs.append({"id": f"m-buy-{sym}", "date": first, "type": "buy", "symbol": sym,
                     "qty": qty - recent, "price": avg, "amount": round(-(qty - recent) * avg, 2),
-                    "description": "mock buy"})
+                    "description": "mock buy", "asset_type": p.get("asset_type")})
         if recent:
             px = fetch_quote(sym)["close_prev"]
             txs.append({"id": f"m-buy2-{sym}", "date": (today - dt.timedelta(days=5)).isoformat(),

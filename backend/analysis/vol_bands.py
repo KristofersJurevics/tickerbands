@@ -231,14 +231,64 @@ def move_z_score(prev_close: float, current_price: float, rv_20d: float) -> dict
     move_pct = (current_price / prev_close - 1) * 100 if prev_close else 0.0
     z = move_pct / daily_sigma_pct if daily_sigma_pct > 0 else 0.0
     pctile = 2 * _phi(abs(z)) - 1  # fraction of days with a SMALLER |move|
+    # the band this move is judged against: the one set at the prior close
+    # with the same σ — NOT the next session's band shown beside it, which
+    # is anchored on the new close and has its own σ
+    half = BAND_Z * daily_sigma_pct
+    outside = abs(z) >= BAND_Z - 1e-9
+    position = ("edge" if abs(abs(z) - BAND_Z) <= EDGE_TOLERANCE_Z
+                else "outside" if outside else "inside")
     return {
         "move_pct": round(move_pct, 2),
         "z": round(z, 2),
         "abs_percentile": round(pctile * 100, 1),
         # epsilon so a move at exactly the band edge counts as "left the range"
         # (float noise must not flip the boundary case):
-        "outside_band": abs(z) >= BAND_Z - 1e-9,
+        "outside_band": outside,
+        "band_position": position,
+        "band_half_width_pct": round(half, 3),
+        "band_low": round(prev_close * (1 - half / 100), 2) if prev_close else None,
+        "band_high": round(prev_close * (1 + half / 100), 2) if prev_close else None,
+        "band_anchor": round(prev_close, 4) if prev_close else None,
     }
+
+
+# a move within this many σ of the band edge is "at the edge", not inside or
+# outside: 0.05σ is a few cents on most prices, less than the rounding of
+# the figures a reader would check it with
+EDGE_TOLERANCE_Z = 0.05
+_POSITION_WORDS = {"inside": "inside", "edge": "at the edge of", "outside": "outside"}
+
+
+def band_words(mv: dict) -> str:
+    """"inside" · "at the edge of" · "outside" — for "… the 80% band"."""
+    pos = mv.get("band_position") or ("outside" if mv.get("outside_band") else "inside")
+    return _POSITION_WORDS.get(pos, "inside")
+
+
+def band_edges(mv: dict, prior_date: str | None = None) -> str:
+    """"set at the Mon Mar 2 close ($47.60 – $52.40, ±4.80%)" — the band the
+    session was judged against; "" for a payload without the edges."""
+    if mv.get("band_low") is None or mv.get("band_high") is None:
+        return ""
+    when = "for that session"
+    if prior_date:
+        try:
+            d = dt.date.fromisoformat(str(prior_date)[:10])
+            when = f"set at the {d:%a %b} {d.day} close"
+        except ValueError:
+            pass
+    return (f"{when} (${mv['band_low']:,.2f} – ${mv['band_high']:,.2f}, "
+            f"±{mv.get('band_half_width_pct') or 0:.2f}%)")
+
+
+def band_statement(mv: dict, prior_date: str | None, session_label: str) -> str:
+    """The "Move in σ" line: the z-score, where the move sits against the
+    band that applied to that session, and that band's edges."""
+    z = float(mv["z"])
+    edges = band_edges(mv, prior_date)
+    return (f"{'−' if z < 0 else '+'}{abs(z):.2f}σ · {band_words(mv)} the 80% band"
+            + (f" {edges}" if edges else "") + f" ({session_label})")
 
 
 def _phi(x: float) -> float:

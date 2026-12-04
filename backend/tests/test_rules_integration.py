@@ -113,7 +113,8 @@ def test_schwab_transaction_normalizer():
     out = schwab.normalize_transactions(SCHWAB_TXS)
     by = {t["id"]: t for t in out}
     assert by[1] == {"id": 1, "date": "2026-11-30", "type": "buy", "symbol": "ZZAA",
-                     "qty": 10.0, "price": 100.0, "amount": -1000.0, "description": ""}
+                     "qty": 10.0, "price": 100.0, "amount": -1000.0, "description": "",
+                     "asset_type": "EQUITY"}
     assert by[2]["type"] == "sell" and by[2]["qty"] == 5.0 and by[2]["price"] == 110.0
     assert by[3]["type"] == "deposit" and by[3]["amount"] == 5000.0
     assert by[4]["type"] == "withdrawal"

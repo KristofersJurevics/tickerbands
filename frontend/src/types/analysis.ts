@@ -107,6 +107,11 @@ export interface Move {
   z: number
   abs_percentile: number
   outside_band: boolean
+  /** Against the band set at the prior close: within 0.05σ of its edge = "edge". */
+  band_position?: 'inside' | 'edge' | 'outside'
+  band_half_width_pct?: number | null
+  band_low?: number | null
+  band_high?: number | null
 }
 
 export interface ScoreComponent {

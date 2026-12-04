@@ -43,7 +43,7 @@ As-of column: when the value is true. Basis column: which price it uses (**RP** 
 | `price` | Price | daily bars (official close) or broker live quote | price label (e.g. "Official close · Fri Nov 20, 2026, 4:00 PM ET") | RP | see table above | quote age / cache status (live only) |
 | `after_hours` | Extended hours | broker quote, extended session | quote time | not used for anything | ext. last ÷ official close − 1 | — |
 | `day_move` | Day move | daily bars / live quote | session date | RP vs prior official close | RP ÷ (prior close − distribution going ex that day) − 1 | equals price ÷ prior close (±0.01pp) |
-| `day_move_sigma` | Move in σ | TickerBands | session date | — | move % ÷ daily σ; σ = 20-day realized vol through the PRIOR session (the band that applied); outside when \|z\| ≥ 1.28 | z = move ÷ σ (±0.05); band status agrees with \|z\| |
+| `day_move_sigma` | Move in σ | TickerBands | session date | — | move % ÷ daily σ; σ = 20-day realized vol through the PRIOR session (the band that applied); outside when \|z\| ≥ 1.28; within 0.05σ of 1.28 reads "at the edge". Judged against the band set at the PRIOR close (prior close × (1 ± 1.28σ)) — its edges are printed in the line (`band_low`, `band_high`, `band_half_width_pct`, `band_position`); it is not the next-session band shown beside it | z = move ÷ σ (±0.05); band status agrees with \|z\| |
 | `band_next` | 80% expected range | TickerBands engine (flat20/ewma/conformal) | anchor date | official close (next session) or prior close (today's session when open) | anchor × (1 ± 1.28σ) | warns when an extended-hours price is already outside it |
 | `market_cap` | Market cap | shares outstanding (provider profile) | RP time | RP | RP × shares outstanding (the count and its source are named in the basis) | **withheld** (status `withheld`, reason in the warnings, `raw.market_cap_withheld`) when the broker sub-type is ADR (the counts are not in ADR units; TSM 11/22 showed $8.26T from 25.9B ordinary shares × the ADR price) or when Yahoo's all-class count or the filing's diluted count differs from the count used by more than 50% (the listed-class count is not compared — multi-class companies); everything priced off it (`ev`, `p_fcf`, `p_tbv`, value-lens multiples) is withheld with the same reason; within 1% of price × shares; vendor figure at another price flagged; Yahoo's all-class count more than 5% away → "share-count sources disagree"; weighted-average diluted count (filing) more than 10% away → flagged with the diluted market cap; listed fewer than 60 sessions → "listed n sessions ago" with the first trading day and Yahoo's listed-class / all-class counts |
 | `eps_ttm` | EPS (TTM) | sum of last 4 reported quarters' diluted EPS (statements) → Yahoo trailingEps → Finnhub | latest quarter end | — | Σ 4 quarters | sources disagreeing >50% → withheld; >5% → noted; one-time income-tax benefit flag (below) |
@@ -258,3 +258,27 @@ Fiscal-year series (value lens): the SEC series only when the SEC income stateme
 Non-USD reporters (Yahoo `financialCurrency`, carried as `security.financial_currency`): `fcf_ttm`, `net_cash`, `ev`, `eps_ttm`, `pe_ttm`, `p_fcf` and `p_tbv` are withheld with "reported in <currency> — the filing's amounts are not US dollars; not shown"; margins, growth and ROE (ratios of two amounts in the same currency) are shown; amounts quoted in warnings carry the currency code.
 
 Refetch markers: a cached copy found lacking (old format, missing field, predating the last earnings) is force-refreshed at most once per 30 minutes per key (`refresh_attempt:<key>` in the cache), whatever the outcome — a failed refresh no longer loops. A failed EX-99.1 exhibit lookup is cached as `{"exhibit_url": null}` for an hour; a security-profile network error backs off 15 minutes.
+
+## Markdown export (`Download .md`)
+
+The report in a second format, for reading by a model: converting the PDF back to text garbles tables, breaks long URLs across lines and repeats page headers. Code: `backend/api/report_md.py` (`build_report_md`), tests `backend/tests/test_report_md.py`.
+
+**One run, two formats.** A report run is one bundle — the analysis payload, the ticker's discussions and decisions, and the time it was made (`backend/api/routes.py`). The printable HTML (→ PDF) and the `.md` file are two renderings of the same run, so a figure cannot differ between them. Runs are kept in memory only (the last 30, gone on restart); nothing new is written to disk.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/analysis/{symbol}/report-run[?reuse=<run>]` | makes a run (fresh quote, history and account), or hands back `reuse` when it is still stored → `{run, name, generated}` |
+| `GET /api/analysis/{symbol}/report[?run=<run>]` | the HTML page; with `run`, the stored run, nothing fetched; without, a new run |
+| `GET /api/analysis/{symbol}/report.md[?run=<run>]` | the Markdown file (`text/markdown; charset=utf-8`, attachment), same rule |
+
+A run that is no longer stored, or that belongs to another ticker, gives 404 "export again". Both files are named from the run's own time: `TickerBands_{SYMBOL}_{YYYY-MM-DD}_{HHMM}` (`.md`, and the HTML title the browser uses for the PDF). The HTML page carries a "Download .md" link to its own run. On the Analysis page the first export makes a run and the other format reuses it for 10 minutes; Refresh or another ticker drops it.
+
+**Front matter** (YAML, first lines of the file), each value the string the PDF prints: `ticker`, `name`, `generated` (local time with UTC offset), `run`, `price_basis` (`price_basis.price_kind`: `official_close`, `live`, …), `price_label`, `price`, `after_hours` (the labelled extended-hours quote, or null), `statements_period` and `news_window` (the "Data as of" lines), `verdict`, `confidence`, `verdict_as_of`, `verdict_trust`, `position_shares`, `position_value`, `account_total`, `snapshot` (the `context_hash`).
+
+**Body.** The HTML's sections in the HTML's order: Data as of → range, move, earnings and verdict → band-coverage line → one line in place of the chart → My rules → Setup Score → Fundamentals (or Fund) → Valuation vs its own history → Options positioning → News → Context → Recorded decisions → Claude research discussions → footer. No figure is computed here: every value is a `report_view` field's `display`, a Rules check row's text, or a number through the same `num` / `money` helpers the HTML uses.
+
+- Field tables are `Field | Value | Basis | Notes`; a warning is written "⚠ …" in Notes. My rules is `Check | State | Result | Detail`, blocked rows first; Detail holds the row's detail, the falsifier items, warnings and the rule.
+- Every table row is one line: "|" inside a cell is written `\|`, a line break becomes a space.
+- Links are written whole; nothing is wrapped.
+- A research note goes in as its own Markdown (that is where the evidence tables are). Its headings are moved down three levels so they nest under the note's heading; a table row that was wrapped over several lines is joined back into one; code fences are left alone.
+- Every "not verified", "estimated", "as of", basis and warning label of the HTML is kept.

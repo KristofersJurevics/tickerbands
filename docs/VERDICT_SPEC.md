@@ -102,6 +102,8 @@ For `unrated`, `verdict_note` starts "research incomplete" when research is inco
 
 Ownership comes from the account (as today: `account_owned`, linked share classes count), else the note's `owned`, else both lines are shown. When the user's own notes hold rules, the session writes `owner_note` — one line saying what those rules imply and whether they override the default (for example "your rule — trim above 10% of the account — is not met: hold"). The app returns the derived line and the note as separate fields (`owner_line` without the note, `owner_note` on its own — in `claude_stance`, screener rows and the report field) and prints the note once, after the derived line. The user's rules never change `verdict`.
 
+When the user has rules set, the add or buy half of the Attractive row follows the Rules check and is never stated on the verdict alone: "adds blocked — <reasons>" when any check blocks, "room to add — $X (N shares at $P)" only when every check passes (docs/RULES_SPEC.md, changes of 2026-12-03). The verdict itself does not change.
+
 ## 6. App inputs — `valuation_range` (analysis payload, also a report field group "valuation")
 
 ```json
